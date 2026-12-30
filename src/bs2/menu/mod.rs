@@ -1711,7 +1711,7 @@ impl Menu {
             return;
         }
         if self.page == Page::Controls {
-            self.controls.draw(ui, ma, &self.info.controls, t);
+            self.controls.draw(ui, ma, &self.info.controls, age, t);
             self.draw_message(ui, ma, t);
             return;
         }
@@ -1830,7 +1830,7 @@ impl Menu {
         }
         // GameCoob: a page's mosaic title flies in once the page fades
         // in, and back out when it closes.
-        let titled = matches!(self.page, Page::BootNow | Page::Apps | Page::Drives | Page::Firmware);
+        let titled = matches!(self.page, Page::BootNow | Page::Apps | Page::Drives | Page::Firmware | Page::Controls);
         let open = self.state == St::Page && titled && self.page_fade[0].alpha() > 0;
         if open && !self.page_fx_on {
             let tint = match self.level {
