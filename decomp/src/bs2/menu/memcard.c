@@ -235,37 +235,44 @@ CardParams* Card_GetParams(void) {
 
 /* 0x8131593C: read the icon slot positions ("ia00".."ib15") and the file
    name positions from the layout's anchors. */
-void CardParams_SetColors(GlhHeader* glh) {
-    GlhAnchor* tbl = (GlhAnchor*)((u8*)glh + glh->anchorOfs);
+static inline void CardParams_FindAnchor(GlhAnchor* tbl, u32 tag, s16* x, s16* y) {
+    u32 j;
     GlhAnchor* a;
+
+    for (a = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; a++, j++) {
+        if (a->tag == tag) {
+            *x = a->y;
+            *y = a->x;
+        }
+    }
+}
+
+void CardParams_SetColors(GlhHeader* glh) {
+    GlhAnchor* c;
+    u32 j3;
+    GlhAnchor* tbl = (GlhAnchor*)((u8*)glh + glh->anchorOfs);
     u32 j;
     u32 i;
 
     for (i = 0; i < 32; i++) {
         u8 s = i / 16;
         u8 n = i % 16;
-        u32 tag = 'ia00' + (s << 16) + ((n / 10) << 8) + n % 10;
-        for (a = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; a++, j++) {
-            if (a->tag == tag) {
-                sCardAnchorX[s][n] = a->y;
-                sCardAnchorY[s][n] = a->x;
-            }
-        }
+        CardParams_FindAnchor(tbl, 'ia00' + (s << 16) + ((n / 10) << 8) + n % 10, &sCardAnchorX[s][n], &sCardAnchorY[s][n]);
     }
     for (i = 0; i < 2; i++) {
         u32 tag2 = 'fnma' + i;
 
-        for (a = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; a++, j++) {
-            if (tag2 == a->tag) {
-                sCardNameX[i] = a->y;
-                sCardNameY[i] = a->x;
+        for (c = tbl, j3 = 0; j3 < ((GlhHeader*)sCardGlh)->anchorCount; c++, j3++) {
+            if (tag2 == c->tag) {
+                sCardNameX[i] = c->y;
+                sCardNameY[i] = c->x;
             }
         }
     }
-    for (a = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; a++, j++) {
-        if (a->tag == 'nmc1') {
-            sCardNameX[2] = a->y;
-            sCardNameY[2] = a->x;
+    for (c = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; c++, j++) {
+        if (c->tag == 'nmc1') {
+            sCardNameX[2] = c->y;
+            sCardNameY[2] = c->x;
         }
     }
 }
