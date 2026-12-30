@@ -248,7 +248,6 @@ static inline void CardParams_FindAnchor(GlhAnchor* tbl, u32 tag, s16* x, s16* y
 }
 
 void CardParams_SetColors(GlhHeader* glh) {
-    GlhAnchor* c;
     u32 j3;
     GlhAnchor* tbl = (GlhAnchor*)((u8*)glh + glh->anchorOfs);
     u32 j;
@@ -262,17 +261,17 @@ void CardParams_SetColors(GlhHeader* glh) {
     for (i = 0; i < 2; i++) {
         u32 tag2 = 'fnma' + i;
 
-        for (c = tbl, j3 = 0; j3 < ((GlhHeader*)sCardGlh)->anchorCount; c++, j3++) {
-            if (tag2 == c->tag) {
-                sCardNameX[i] = c->y;
-                sCardNameY[i] = c->x;
+        for (j3 = 0; j3 < ((GlhHeader*)sCardGlh)->anchorCount; j3++) {
+            if (tag2 == tbl[j3].tag) {
+                sCardNameX[i] = tbl[j3].y;
+                sCardNameY[i] = tbl[j3].x;
             }
         }
     }
-    for (c = tbl, j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; c++, j++) {
-        if (c->tag == 'nmc1') {
-            sCardNameX[2] = c->y;
-            sCardNameY[2] = c->x;
+    for (j = 0; j < ((GlhHeader*)sCardGlh)->anchorCount; j++) {
+        if (tbl[j].tag == 'nmc1') {
+            sCardNameX[2] = tbl[j].y;
+            sCardNameY[2] = tbl[j].x;
         }
     }
 }

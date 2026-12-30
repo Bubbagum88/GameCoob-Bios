@@ -455,7 +455,9 @@ void* CardThread_Main(void* arg) {
                 break;
             }
         } else {
-            cmd = CARD_MSG_CMD((u32)msg);
+            u32 m = (u32)msg & 0xFF;
+
+            cmd = (s8)m;
             switch (cmd) {
             case CARD_CMD_ENABLE:
                 enabled = TRUE;
@@ -469,7 +471,7 @@ void* CardThread_Main(void* arg) {
                 CardThread_DoRefresh();
                 break;
             default:
-                CardThread_Fail(CARD_MSG_SLOT((u32)msg), CARD_MSG_CMD((u32)msg), CARD_RESULT_NOCARD);
+                CardThread_Fail(CARD_MSG_SLOT((u32)msg), (s8)(u8)m, CARD_RESULT_NOCARD);
                 break;
             }
         }
