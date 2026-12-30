@@ -65,6 +65,10 @@ pub fn save_coob_logo(on: bool) -> Result<(), String> {
     vars::set_coob_logo(on).map_err(|err| format!("Could not save the intro logo: {:?}", err.status()))
 }
 
+pub fn save_auto_boot(secs: u8) -> Result<(), String> {
+    vars::set_auto_boot(secs).map_err(|err| format!("Could not save Auto boot: {:?}", err.status()))
+}
+
 pub fn save_jingle(j: u8) -> Result<(), String> {
     vars::set_jingle(j).map_err(|err| format!("Could not save the boot jingle: {:?}", err.status()))
 }

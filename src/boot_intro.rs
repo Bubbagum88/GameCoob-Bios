@@ -168,6 +168,7 @@ fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings) -
         entries: crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect(),
         boot: boot_rows(),
         boot_current: crate::vars::boot_current(),
+        auto_boot: crate::vars::auto_boot(),
         timeout: crate::vars::timeout().unwrap_or(5).min(crate::firmware::MAX_TIMEOUT),
         vendor: system::firmware_vendor().to_string(),
         fw_ui: crate::vars::firmware_ui_supported(),
@@ -200,6 +201,7 @@ fn perform(a: Action, launcher: &crate::launcher::Launcher) -> Option<String> {
         // Saved by the caller, which has the menu's list.
         Action::SetBootOrder => None,
         Action::SetBootActive(n, on) => firmware::save_boot_active(n, on).err(),
+        Action::SetAutoBoot(s) => firmware::save_auto_boot(s).err(),
         // Carried out by the menu loop, which owns the screen.
         Action::StartApp(_) => None,
         Action::SetMinimal(on) => firmware::save_minimal(on).err(),

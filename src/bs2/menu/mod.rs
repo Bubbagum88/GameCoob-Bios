@@ -421,6 +421,9 @@ pub struct SysInfo {
     pub boot: Vec<BootRow>,
     /// BootCurrent: the entry GameCoob was started from.
     pub boot_current: Option<u16>,
+    /// Auto boot: seconds the menu waits before it boots the first entry
+    /// that is on (0 = off).
+    pub auto_boot: u8,
     pub timeout: u16,
     pub vendor: String,
     pub fw_ui: bool,
@@ -463,6 +466,8 @@ pub enum Action {
     SetBootOrder,
     /// Turn Boot#### on (true) or off.
     SetBootActive(u16, bool),
+    /// Save the Auto boot setting (seconds, 0 = off).
+    SetAutoBoot(u8),
     /// Run app n of the Apps page ([`Menu::app`]) and come back.
     StartApp(u16),
     /// Save minimal mode (on or off).
@@ -524,6 +529,9 @@ pub struct Menu {
     // Submenus.
     boot: boot::BootPage,
     apps: apps::AppsPage,
+    /// GameCoob's Auto boot: the entry it will boot and the frames left;
+    /// any button stops it.
+    auto_boot: Option<(u16, String, u32)>,
     controls: controls::Controls,
     options: options::Options,
     calendar: calendar::Calendar,
@@ -597,6 +605,7 @@ impl Menu {
             slot_glow: [0; 2],
             boot: boot::BootPage::new(),
             apps: apps::AppsPage::new(),
+            auto_boot: auto_boot_target(&info),
             controls: controls::Controls::new(),
             options: options::Options::new(&ma.option, 0, timeout),
             calendar: calendar::Calendar::new(),
@@ -1053,6 +1062,22 @@ impl Menu {
         // and drive backends stand in for the card thread and the DVD
         // state machine, which run beside Menu_Update on the console.
         self.frame += 1;
+        // GameCoob: Auto boot counts down until any button; that press
+        // only stops it.
+        if let Some((num, _, left)) = &mut self.auto_boot {
+            let any = pad.a || pad.b || pad.start || pad.up || pad.down || pad.left || pad.right;
+            if any || pad.system || pad.eject || pad.slot != [false; 2] || pad.key.is_some() || pad.pad_press != 0 {
+                self.auto_boot = None;
+                sound::play(se::CANCEL);
+                return None;
+            }
+            if *left == 0 {
+                let num = *num;
+                self.auto_boot = None;
+                return Some(Action::Boot(num));
+            }
+            *left -= 1;
+        }
         if pad.eject {
             self.drive.toggle_tray();
         }
@@ -1251,7 +1276,7 @@ impl Menu {
             }
             if self.page == Page::BootNow {
                 let mut note = None;
-                let r = self.boot.update(p, &mut self.info.boot, self.info.boot_current, &mut note);
+                let r = self.boot.update(p, &mut self.info.boot, self.info.boot_current, self.info.auto_boot, &mut note);
                 if let Some(n) = note {
                     self.notify(n);
                 }
@@ -1260,6 +1285,10 @@ impl Menu {
                     boot::Upd::Back => (self.page.face(), None),
                     boot::Upd::Boot(num) => (St::Page, Some(Action::Boot(num))),
                     boot::Upd::Order => (St::Page, Some(Action::SetBootOrder)),
+                    boot::Upd::AutoBoot(s) => {
+                        self.info.auto_boot = s;
+                        (St::Page, Some(Action::SetAutoBoot(s)))
+                    }
                     boot::Upd::Active(num, on) => {
                         if let Some(r) = self.info.boot.iter_mut().find(|r| r.num == num) {
                             r.active = on;
@@ -1331,6 +1360,14 @@ impl Menu {
         self.draw_submenus(&mut ui, ma);
         self.draw_page(&mut ui, ma);
         self.draw_guide(&mut ui, ma, 255);
+        if let Some((_, desc, left)) = &self.auto_boot {
+            let secs = left.div_ceil(LOGIC_FPS).max(1);
+            // between the cube and the button guide
+            let s = cp1252(&format!("Starting {desc} in {secs}. Any button stays here."));
+            let s = fit(&ma.font, &s, 520.0, 16.0);
+            ui.label(&ma.font, 294.0, 360.0, 16.0, &s, SHADOW, 0);
+            ui.label(&ma.font, 292.0, 358.0, 16.0, &s, [1.0, 0.93, 0.6, 1.0], 0);
+        }
         let pulse = (self.highlight - 50) as f32 / 70.0;
         self.explorer.draw(&mut ui, ma, pulse);
         self.sys.draw(&mut ui, ma, self.lang, pulse);
@@ -1660,7 +1697,7 @@ impl Menu {
             return;
         }
         if self.page == Page::BootNow {
-            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, t);
+            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, self.info.auto_boot, t);
             self.draw_message(ui, ma, t);
             return;
         }
@@ -1874,6 +1911,19 @@ fn rgb(r: u8, g: u8, b: u8) -> Rgba {
 }
 
 /// Cut `s` with "..." so it fits `w` at glyph size `size`.
+/// Menu logic frames per second (BS2's PAL VI rate).
+const LOGIC_FPS: u32 = 50;
+
+/// Auto boot's entry: the first one that is on, other than the entry
+/// GameCoob itself started from; with the frames to wait.
+fn auto_boot_target(info: &SysInfo) -> Option<(u16, String, u32)> {
+    if info.auto_boot == 0 {
+        return None;
+    }
+    let r = info.boot.iter().find(|r| r.active && Some(r.num) != info.boot_current)?;
+    Some((r.num, r.desc.clone(), info.auto_boot as u32 * LOGIC_FPS))
+}
+
 fn fit(font: &UiFont, s: &[u8], w: f32, size: f32) -> Vec<u8> {
     if font.width(s, size, 0.0) <= w {
         return s.to_vec();

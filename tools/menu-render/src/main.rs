@@ -89,6 +89,7 @@ fn info(frame: u32) -> SysInfo {
             .map(|(num, desc, active)| BootRow { num, desc: desc.into(), active })
             .collect(),
         boot_current: Some(0x0001),
+        auto_boot: 0,
         timeout: 5,
         vendor: "EDK II".into(),
         fw_ui: true,

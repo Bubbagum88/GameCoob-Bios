@@ -58,6 +58,9 @@ The matching decompilation of the IPL's BS2 program lives in [decomp/](decomp/RE
   Turn it off / on (the entry's `LOAD_OPTION_ACTIVE` bit, so the firmware
   skips it). Changes are written at once. The entry GameCoob started from
   (`BootCurrent`) and the last entry that is on can't be turned off.
+  The last row, Auto boot (off, 3, 5, 10, 30 or 60 seconds, saved as
+  `GameCoobAutoBoot`), makes the main menu count down and boot the first
+  entry that is on, other than GameCoob's own; any button stops it.
 - **Apps.** Game ▶ Apps lists the UEFI apps on every drive the firmware
   can read (the root, `\EFI\GameCoob\Apps` first, then two folders deep
   under `\EFI`): the UEFI Shell, memory testers, flashers, other boot

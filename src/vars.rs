@@ -230,6 +230,16 @@ pub fn set_jingle(j: u8) -> uefi::Result {
     runtime::set_variable(cstr16!("GameCoobJingle"), GAMECOOB, attrs(), &[j])
 }
 
+/// The main menu's Auto boot wait (the Boot page), saved as
+/// `GameCoobAutoBoot` (one byte: seconds, 0 = off). Off when unset.
+pub fn auto_boot() -> u8 {
+    runtime::get_variable_boxed(cstr16!("GameCoobAutoBoot"), GAMECOOB).ok().and_then(|(b, _)| b.first().copied()).unwrap_or(0)
+}
+
+pub fn set_auto_boot(secs: u8) -> uefi::Result {
+    runtime::set_variable(cstr16!("GameCoobAutoBoot"), GAMECOOB, attrs(), &[secs])
+}
+
 /// The black hold before the intro ([`crate::display`]), saved as
 /// `GameCoobIntroDelay` (one byte: seconds, 0xFF = Auto). Auto (`None`)
 /// when unset.

@@ -32,7 +32,7 @@ Language: Rust with the [`uefi`](https://crates.io/crates/uefi) crate, `no_std`.
 - [x] Reorder `BootOrder`, enable/disable entries, and pick a default entry
       (Game ◀ Boot)
 - [x] Apps page: find `.efi` apps on every drive, run one, come back to the menu
-- [ ] Our own auto-boot countdown (boot the default entry after N seconds
+- [x] Our own auto-boot countdown (boot the default entry after N seconds
       unless a key is pressed), configurable from the menu
 - [ ] Settings page for GameCoob itself, stored in our own NVRAM variable
       under a GameCoob vendor GUID: intro on/off, palette, countdown, resolution

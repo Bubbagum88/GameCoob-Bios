@@ -12,6 +12,10 @@
 //! * Turn it off / on: LOAD_OPTION_ACTIVE, so the firmware skips it (it
 //!   stays in the list here, greyed, to turn back on).
 //!
+//! The last row is Auto boot: Off, or the seconds the main menu waits
+//! before it boots the first entry that is on (other than GameCoob's
+//! own); any button stops it. A steps through [`AUTO_STEPS`].
+//!
 //! The entry GameCoob itself was started from (BootCurrent) can't be
 //! turned off, and neither can the last entry that is on, so the PC
 //! always has something to boot. Every change is written straight away;
@@ -26,6 +30,15 @@ use alloc::string::String;
 
 /// Rows on screen at once.
 const VISIBLE: usize = 8;
+
+/// Auto boot's settings, seconds (0 = off).
+pub const AUTO_STEPS: [u8; 6] = [0, 3, 5, 10, 30, 60];
+
+/// The next Auto boot setting after `s`.
+pub fn next_auto(s: u8) -> u8 {
+    let i = AUTO_STEPS.iter().position(|&x| x == s).unwrap_or(0);
+    AUTO_STEPS[(i + 1) % AUTO_STEPS.len()]
+}
 
 /// The entry's list, in order.
 const OPS: [Op; 4] = [Op::BootNow, Op::First, Op::Move, Op::Toggle];
@@ -59,6 +72,8 @@ pub enum Upd {
     Order,
     /// Turn this entry on (true) or off.
     Active(u16, bool),
+    /// Save this Auto boot setting (seconds, 0 = off).
+    AutoBoot(u8),
 }
 
 pub struct BootPage {
@@ -77,6 +92,7 @@ impl BootPage {
         *self = BootPage::new();
     }
 
+    /// `n` is the number of rows, the Auto boot row included.
     fn scroll(&mut self, n: usize) {
         self.sel = self.sel.min(n.saturating_sub(1));
         if self.sel < self.top {
@@ -90,13 +106,12 @@ impl BootPage {
 
     /// One frame. `rows` is the list as shown; a move reorders it in
     /// place (the caller saves it on [`Upd::Order`]). `current` is
-    /// BootCurrent.
-    pub fn update(&mut self, p: &Pad, rows: &mut [BootRow], current: Option<u16>, note: &mut Option<String>) -> Upd {
+    /// BootCurrent, `auto` the Auto boot setting.
+    pub fn update(&mut self, p: &Pad, rows: &mut [BootRow], current: Option<u16>, auto: u8, note: &mut Option<String>) -> Upd {
         let n = rows.len();
-        if n == 0 {
-            return if p.b { Upd::Back } else { Upd::Stay };
-        }
-        self.scroll(n);
+        // the entries, then Auto boot
+        let all = n + 1;
+        self.scroll(all);
         match self.mode {
             Mode::List => {
                 if p.b {
@@ -106,11 +121,23 @@ impl BootPage {
                     self.sel -= 1;
                     sound::play(se::CURSOR);
                 }
-                if p.down && self.sel + 1 < n {
+                if p.down && self.sel + 1 < all {
                     self.sel += 1;
                     sound::play(se::CURSOR);
                 }
-                self.scroll(n);
+                self.scroll(all);
+                if self.sel == n {
+                    if p.a {
+                        let s = next_auto(auto);
+                        sound::play(se::CHANGE);
+                        *note = Some(match s {
+                            0 => String::from("Auto boot off."),
+                            s => format!("The menu boots the first entry after {s} s."),
+                        });
+                        return Upd::AutoBoot(s);
+                    }
+                    return Upd::Stay;
+                }
                 if p.start {
                     return self.boot(&rows[self.sel], note);
                 }
@@ -153,7 +180,7 @@ impl BootPage {
                         rows[..=self.sel].rotate_right(1);
                         *note = Some(format!("{} boots first now.", rows[0].desc));
                         self.sel = 0;
-                        self.scroll(n);
+                        self.scroll(all);
                         sound::play(se::CONFIRM);
                         Upd::Order
                     }
@@ -197,7 +224,7 @@ impl BootPage {
                     moved = true;
                     sound::play(se::CURSOR);
                 }
-                self.scroll(n);
+                self.scroll(all);
                 self.mode = Mode::Move(moved);
                 if p.a || p.b || p.start {
                     self.mode = Mode::List;
@@ -223,7 +250,7 @@ impl BootPage {
         Upd::Boot(row.num)
     }
 
-    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, rows: &[BootRow], current: Option<u16>, a: f32) {
+    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, rows: &[BootRow], current: Option<u16>, auto: u8, a: f32) {
         let (white, shadow) = (with_a(WHITE, a), with_a(SHADOW, a));
         let dim = with_a([0.75, 0.8, 0.9, 1.0], a);
         let off = with_a([0.55, 0.58, 0.65, 1.0], a);
@@ -237,18 +264,24 @@ impl BootPage {
         };
         const X: f32 = 78.0;
         let y0 = 104.0;
-        if rows.is_empty() {
-            text(ui, X, y0 + 32.0, 440.0, "No firmware boot entries.", white, 2);
-            return;
-        }
-        text(ui, X, y0, 300.0, "Boot order", dim, 2);
+        text(ui, X, y0, 300.0, if rows.is_empty() { "No firmware boot entries." } else { "Boot order" }, dim, 2);
         let step = 28.0;
         let ops_open = matches!(self.mode, Mode::Ops(_));
         // Narrower names while the entry's list sits on the right.
         let name_w = if ops_open { 250.0 } else { 290.0 };
-        for (vis, i) in (self.top..rows.len().min(self.top + VISIBLE)).enumerate() {
-            let r = &rows[i];
+        for (vis, i) in (self.top..(rows.len() + 1).min(self.top + VISIBLE)).enumerate() {
             let y = y0 + 32.0 + vis as f32 * step;
+            let Some(r) = rows.get(i) else {
+                // the Auto boot row, after a gap
+                let on = i == self.sel;
+                let c = if on { gold } else { white };
+                if on {
+                    text(ui, X - 18.0, y + 6.0, 20.0, ">", c, 2);
+                }
+                let v = if auto == 0 { String::from("Off") } else { format!("{auto} s") };
+                text(ui, X, y + 6.0, 300.0, &format!("Auto boot: {v}"), c, 2);
+                continue;
+            };
             let on = i == self.sel;
             let moving = on && matches!(self.mode, Mode::Move(_));
             let base = if r.active { white } else { off };
@@ -270,7 +303,7 @@ impl BootPage {
         if self.top > 0 {
             text(ui, X - 18.0, y0 + 32.0 - 14.0, 20.0, "^", dim, 2);
         }
-        if self.top + VISIBLE < rows.len() {
+        if self.top + VISIBLE < rows.len() + 1 {
             text(ui, X - 18.0, y0 + 32.0 + (VISIBLE as f32 - 0.4) * step, 20.0, "v", dim, 2);
         }
         // The selected entry's list, beside it.
@@ -297,6 +330,7 @@ impl BootPage {
             }
         }
         let hint = match self.mode {
+            Mode::List if self.sel >= rows.len() => "A: change   B: back",
             Mode::List => "A: options   START: boot once   B: back",
             Mode::Ops(_) => "A: choose   B: close",
             Mode::Move(_) => "Up / Down: move   A: put it here",
@@ -329,29 +363,29 @@ mod tests {
     #[test]
     fn make_first_moves_to_top() {
         let (mut b, mut r, mut n) = (BootPage::new(), rows(), None);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.a = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, &mut n), Upd::Order);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n), Upd::Order);
         assert_eq!(nums(&r), [3, 1, 0]);
     }
 
     #[test]
     fn move_carries_and_saves_once_moved() {
         let (mut b, mut r, mut n) = (BootPage::new(), rows(), None);
-        b.update(&press(|p| p.a = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.a = true), &mut r, None, &mut n);
+        b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n);
         // put down where it was: nothing to save
-        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, &mut n), Upd::Stay);
-        b.update(&press(|p| p.a = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.a = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, &mut n), Upd::Order);
+        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n), Upd::Stay);
+        b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n), Upd::Order);
         assert_eq!(nums(&r), [3, 0, 1]);
     }
 
@@ -359,13 +393,13 @@ mod tests {
         let mut n = None;
         b.enter();
         for _ in 0..row {
-            b.update(&press(|p| p.down = true), r, current, &mut n);
+            b.update(&press(|p| p.down = true), r, current, 0, &mut n);
         }
-        b.update(&press(|p| p.a = true), r, current, &mut n);
+        b.update(&press(|p| p.a = true), r, current, 0, &mut n);
         for _ in 0..3 {
-            b.update(&press(|p| p.down = true), r, current, &mut n);
+            b.update(&press(|p| p.down = true), r, current, 0, &mut n);
         }
-        b.update(&press(|p| p.a = true), r, current, &mut n)
+        b.update(&press(|p| p.a = true), r, current, 0, &mut n)
     }
 
     #[test]
@@ -381,11 +415,22 @@ mod tests {
     }
 
     #[test]
+    fn auto_boot_row_steps() {
+        let (mut b, mut r, mut n) = (BootPage::new(), rows(), None);
+        for _ in 0..5 {
+            b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        }
+        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, 0, &mut n), Upd::AutoBoot(3));
+        assert_eq!(b.update(&press(|p| p.a = true), &mut r, None, 60, &mut n), Upd::AutoBoot(0));
+        assert_eq!(b.update(&press(|p| p.start = true), &mut r, None, 0, &mut n), Upd::Stay);
+    }
+
+    #[test]
     fn off_entries_do_not_boot() {
         let (mut b, mut r, mut n) = (BootPage::new(), rows(), None);
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        assert_eq!(b.update(&press(|p| p.start = true), &mut r, None, &mut n), Upd::Boot(3));
-        b.update(&press(|p| p.down = true), &mut r, None, &mut n);
-        assert_eq!(b.update(&press(|p| p.start = true), &mut r, None, &mut n), Upd::Stay);
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        assert_eq!(b.update(&press(|p| p.start = true), &mut r, None, 0, &mut n), Upd::Boot(3));
+        b.update(&press(|p| p.down = true), &mut r, None, 0, &mut n);
+        assert_eq!(b.update(&press(|p| p.start = true), &mut r, None, 0, &mut n), Upd::Stay);
     }
 }
