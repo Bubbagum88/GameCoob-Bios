@@ -1147,9 +1147,10 @@ static inline void Menu_DrawFillBar(u32 tag, void *glh, GXColor *c, u8 fill) {
     }
     for (i = 0; i < ((Glh *)glh)->nFrames; f++, i++) {
         if (tag == f->tag) {
-            s32 y = f->y - f->innerH / 2;
-            s32 x = f->x - f->innerW / 2;
-            Glh_DrawPaneRect(i, glh, c, x, y + f->innerH - fill * f->innerH / 255, f->innerW, fill * f->innerH / 255);
+            int y = f->y - f->innerH / 2;
+            int x = f->x - f->innerW / 2;
+            s32 h = fill * f->innerH / 255;
+            Glh_DrawPaneRect(i, glh, c, x, y + (f->innerH - h), f->innerW, h);
         }
     }
 }
