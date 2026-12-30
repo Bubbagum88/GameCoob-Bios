@@ -145,17 +145,28 @@ static inline void Glh_DrawSlices(GlhFrame *f, s32 x, s32 y, s32 w, s32 h, s32 r
 }
 
 void Glh_DrawPaneRect(u16 pane, void *glh, GXColor *c, s32 x, s32 y, s32 w, s32 h) {
-    GlhFrame *frames = GLH_FRAMES(glh);
+    u32 c0;
     u8 pad[8];
-    u8 alpha = c->a;
-    u32 c1 = frames[pane].color[1];
-    u32 c0 = frames[pane].color[0];
-    u32 a0 = alpha * (c0 & 0xFF) / 255;
-    u32 c2 = frames[pane].color[2];
-    u32 a1 = alpha * (c1 & 0xFF) / 255;
-    u32 c3 = frames[pane].color[3];
-    u32 a2 = alpha * (c2 & 0xFF) / 255;
-    u32 a3 = alpha * (c3 & 0xFF) / 255;
+    u8 alpha;
+    u32 c2;
+    u32 c3;
+    u32 a0;
+    u32 a1;
+    u32 a2;
+    u32 c1;
+    u32 a3;
+    GlhFrame *frames;
+
+    frames = GLH_FRAMES(glh);
+    c1 = frames[pane].color[1];
+    alpha = c->a;
+    c2 = frames[pane].color[2];
+    c0 = frames[pane].color[0];
+    a0 = alpha * (c0 & 0xFF) / 255;
+    a1 = alpha * (c1 & 0xFF) / 255;
+    c3 = frames[pane].color[3];
+    a2 = alpha * (c2 & 0xFF) / 255;
+    a3 = alpha * (c3 & 0xFF) / 255;
 
     if (a0 > 0xFF) {
         a0 = 0xFF;
