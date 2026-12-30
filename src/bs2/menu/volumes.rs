@@ -52,6 +52,11 @@ pub trait Volumes {
     fn write(&mut self, id: &str, path: &str, bytes: &[u8]) -> Result<(), String>;
     /// Create a folder (its parent must exist); fine if it exists.
     fn mkdir(&mut self, id: &str, path: &str) -> Result<(), String>;
+    /// The disks with their partitions, for the Drives page. Re-read on
+    /// each call.
+    fn disks(&mut self) -> Vec<super::drives::Disk> {
+        Vec::new()
+    }
     /// The card image last left in `slot` (a [`handle`]): `None` if never
     /// set, `Some("")` if the slot was left empty. Kept across boots.
     fn slot_memory(&mut self, _slot: usize) -> Option<String> {
