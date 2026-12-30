@@ -1030,9 +1030,9 @@ void Menu_DrawSpinOutFace(MtxPtr cube, u8 alpha) {
     SRT s2;
     GXColor c;
     SRT srt = sFaceSRT[FACE_TOP];
-    SRT *d = &srt;
 
-    s2 = *d;
+    /* the comma form is needed to match the stack layout in Menu_DrawFaces */
+    s2 = *(0, &srt);
     c = kWhite;
     PSMTXConcat(Camera_GetView(), cube, tmp);
     c.a = alpha;
@@ -1322,7 +1322,7 @@ static void Menu_DrawOptionFace(void *glh, const SRT *srt, u8 alpha) {
     GX_Setup2DText();
 }
 
-static inline s16 AbsClamp(s16 rot) {
+static inline u16 AbsClamp(s16 rot) {
     if ((rot >= 0 && rot < FACE_FADE_RANGE) || (rot <= 0 && rot > -FACE_FADE_RANGE)) {
         return (s16)(rot >= 0 ? rot : -rot);
     }
@@ -1330,16 +1330,14 @@ static inline s16 AbsClamp(s16 rot) {
 }
 
 
-static inline s32 Face_Fade(s16 rot) {
-    if (rot < 0) rot = -rot;
-    return 255 - (0x4000 - rot) * 255 / FACE_FADE_RANGE;
+static inline s32 Face_Turn(s16 rot) {
+    return (0x4000 - (rot >= 0 ? rot : -rot)) * 255 / FACE_FADE_RANGE;
 }
 
 /* 0x81314304: all faces of the cube, alpha = overall menu alpha. */
 void Menu_DrawFaces(u8 alpha) {
-    SRT srt;
     f32 half = FACE_HALF;
-    s16 ax, ay;
+    SRT srt;
     s16 *rot;
 
     {
@@ -1347,19 +1345,22 @@ void Menu_DrawFaces(u8 alpha) {
         t.tz = half;
         srt = t;
     }
-    ax = AbsClamp(gMenu->rotX);
-    ay = AbsClamp(gMenu->rotY);
+    {
+        MenuWork *w = gMenu;
+        s16 ax = AbsClamp(w->rotX);
+        s16 ay = AbsClamp(w->rotY);
 
-    /* front face: fades with the larger of the two turns */
-    if (ax > ay) {
-        MtxPtr cube = sCubeMtx;
-        Menu_DrawSpinOutFace(cube, 255 - ax * 255 / FACE_FADE_RANGE);
-    } else if (ax < ay) {
-        MtxPtr cube = sCubeMtx;
-        Menu_DrawSpinOutFace(cube, 255 - ay * 255 / FACE_FADE_RANGE);
-    } else if (ax == 0) {
-        MtxPtr cube = sCubeMtx;
-        Menu_DrawSpinOutFace(cube, 255 - ax * 255 / FACE_FADE_RANGE);
+        /* front face: fades with the larger of the two turns */
+        if (ax > ay) {
+            MtxPtr cube = sCubeMtx;
+            Menu_DrawSpinOutFace(cube, 255 - ax * 255 / FACE_FADE_RANGE);
+        } else if (ax < ay) {
+            MtxPtr cube = sCubeMtx;
+            Menu_DrawSpinOutFace(cube, 255 - ay * 255 / FACE_FADE_RANGE);
+        } else if (ax == 0) {
+            MtxPtr cube = sCubeMtx;
+            Menu_DrawSpinOutFace(cube, 255 - ax * 255 / FACE_FADE_RANGE);
+        }
     }
 
     /* bottom: Memory Card */
@@ -1368,7 +1369,7 @@ void Menu_DrawFaces(u8 alpha) {
         SRT t = sFaceSRT[FACE_CARD];
         t.ty = -half;
         srt = t;
-        Menu_DrawCardFace(gCardFaceGlh, &srt, alpha * Face_Fade(*rot) / 255);
+        Menu_DrawCardFace(gCardFaceGlh, &srt, alpha * (255 - Face_Turn(*rot)) / 255);
     }
     /* top: Game Play */
     rot = &gMenu->rotX;
@@ -1376,7 +1377,7 @@ void Menu_DrawFaces(u8 alpha) {
         SRT t = sFaceSRT[FACE_GAME];
         t.ty = half;
         srt = t;
-        Menu_DrawGameFace(gGameFaceGlh, &srt, alpha * Face_Fade(*rot) / 255);
+        Menu_DrawGameFace(gGameFaceGlh, &srt, alpha * (255 - Face_Turn(*rot)) / 255);
     }
     /* right: Calendar */
     rot = &gMenu->rotY;
@@ -1384,7 +1385,7 @@ void Menu_DrawFaces(u8 alpha) {
         SRT t = sFaceSRT[FACE_CLOCK];
         t.tx = half;
         srt = t;
-        Menu_DrawClockFace(gClockFaceGlh, &srt, alpha * Face_Fade(*rot) / 255);
+        Menu_DrawClockFace(gClockFaceGlh, &srt, alpha * (255 - Face_Turn(*rot)) / 255);
     }
     /* left: Options */
     rot = &gMenu->rotY;
@@ -1392,7 +1393,7 @@ void Menu_DrawFaces(u8 alpha) {
         SRT t = sFaceSRT[FACE_OPTION];
         t.tx = -half;
         srt = t;
-        Menu_DrawOptionFace(gOptionFaceGlh, &srt, alpha * Face_Fade(*rot) / 255);
+        Menu_DrawOptionFace(gOptionFaceGlh, &srt, alpha * (255 - Face_Turn(*rot)) / 255);
     }
 }
 
