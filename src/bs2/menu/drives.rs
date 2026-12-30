@@ -208,7 +208,7 @@ mod tests {
     fn sizes_like_drive_makers() {
         assert_eq!(size(500_107_862_016), "500 GB");
         assert_eq!(size(2_000_398_934_016), "2.0 TB");
-        assert_eq!(size(272_629_760), "272 MB");
+        assert_eq!(size(272_629_760), "273 MB");
         assert_eq!(size(16_000_000), "16 MB");
         assert_eq!(size(1_500_000), "1.5 MB");
         assert_eq!(size(512), "512 B");
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(r.len(), 4);
         assert_eq!((r[0].label.as_str(), r[0].value.as_str(), r[0].head), ("1  NVMe Samsung 970", "500 GB", true));
         assert_eq!(r[0].help, "Disk 1: NVMe Samsung 970, 500 GB, 2 partitions (GameCoob's drive).");
-        assert_eq!(r[1].help, "EFI System, 272 MB, FAT \"ESP\", 200 MB free.");
+        assert_eq!(r[1].help, "EFI System, 273 MB, FAT \"ESP\", 200 MB free.");
         assert_eq!((r[2].label.as_str(), r[2].head), ("Linux", false));
         assert_eq!((r[3].value.as_str(), r[3].help.as_str()), ("no media", "Disk 2: USB, nothing in the drive (removable)."));
     }
