@@ -409,10 +409,10 @@ void CardFile_Clear(u8 slot, s16 file) {
 
 /* 0x8131C9F8 */
 void* CardThread_Main(void* arg) {
-    OSMessage msg;
     BOOL enabled = FALSE;
-    s16 cmd;
-    u8 s;
+    u32 s;
+    s8 cmd;
+    OSMessage msg;
 
     sCardMounted[0] = FALSE;
     sCardMounted[1] = FALSE;
