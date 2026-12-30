@@ -155,17 +155,8 @@ impl Page {
     pub fn lines(self) -> Vec<String> {
         let s = |t: &str| String::from(t);
         match self {
-            // drawn by fwsetup.rs, boot.rs
-            Page::Firmware | Page::BootNow => Vec::new(),
-            Page::Apps => [
-                "Start .efi apps from your drives:",
-                "the UEFI Shell, memory testers,",
-                "firmware flashers.",
-                "",
-                "Coming soon.",
-            ]
-            .map(s)
-            .to_vec(),
+            // drawn by fwsetup.rs, boot.rs, apps.rs
+            Page::Firmware | Page::BootNow | Page::Apps => Vec::new(),
             Page::Files => [
                 "Browse and convert memory card",
                 "files and card images on your drives.",

@@ -163,3 +163,35 @@ impl Volumes for UefiVolumes {
         runtime::set_variable(SLOT_VARS[slot & 1], &VENDOR, attrs, data).map_err(|e| format!("{:?}", e.status()))
     }
 }
+
+/// Load and run the UEFI application at `path` on volume `id` (the Apps
+/// page), from its full device path so it knows where it was started
+/// from (the UEFI Shell finds its drive that way). Returns once the
+/// application exits, with its exit status.
+pub fn start_app(id: &str, path: &str) -> Result<uefi::Status, String> {
+    use uefi::boot::LoadImageSource;
+    use uefi::proto::device_path::build::{self, DevicePathBuilder};
+    use uefi::proto::BootPolicy;
+    let h = handles().into_iter().find(|&h| device_id(h).as_deref() == Some(id)).ok_or("drive is gone")?;
+    let mut v = Vec::new();
+    let full = {
+        let dp = boot::open_protocol_exclusive::<DevicePath>(h).map_err(|e| format!("{:?}", e.status()))?;
+        let mut b = DevicePathBuilder::with_vec(&mut v);
+        for node in dp.node_iter() {
+            b = b.push(&node).map_err(|e| format!("{e:?}"))?;
+        }
+        let p = path16(path)?;
+        b.push(&build::media::FilePath { path_name: &p }).and_then(|b| b.finalize()).map_err(|e| format!("{e:?}"))?
+    };
+    let src = LoadImageSource::FromDevicePath { device_path: full, boot_policy: BootPolicy::ExactMatch };
+    let img = boot::load_image(boot::image_handle(), src).map_err(|e| match e.status() {
+        uefi::Status::SECURITY_VIOLATION | uefi::Status::ACCESS_DENIED => String::from("Secure Boot refused this app."),
+        uefi::Status::LOAD_ERROR | uefi::Status::UNSUPPORTED => String::from("Not a UEFI app for this PC."),
+        s => format!("Could not load the app: {s:?}"),
+    })?;
+    log::info!("starting {path}");
+    match boot::start_image(img) {
+        Ok(()) => Ok(uefi::Status::SUCCESS),
+        Err(e) => Ok(e.status()),
+    }
+}

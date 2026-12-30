@@ -20,6 +20,7 @@
 //! and new ones (Files, Drives, Boot, Apps, Firmware, Controls). The main cube's
 //! Memory Card side is labelled "Memory".
 
+pub mod apps;
 pub mod backend;
 mod boot;
 pub mod card_image;
@@ -462,6 +463,8 @@ pub enum Action {
     SetBootOrder,
     /// Turn Boot#### on (true) or off.
     SetBootActive(u16, bool),
+    /// Run app n of the Apps page ([`Menu::app`]) and come back.
+    StartApp(u16),
     /// Save minimal mode (on or off).
     SetMinimal(bool),
     /// Save the intro logo option (true = "GAMECOOB").
@@ -520,6 +523,7 @@ pub struct Menu {
     slot_glow: [i16; 2],
     // Submenus.
     boot: boot::BootPage,
+    apps: apps::AppsPage,
     controls: controls::Controls,
     options: options::Options,
     calendar: calendar::Calendar,
@@ -592,6 +596,7 @@ impl Menu {
             lang: 0,
             slot_glow: [0; 2],
             boot: boot::BootPage::new(),
+            apps: apps::AppsPage::new(),
             controls: controls::Controls::new(),
             options: options::Options::new(&ma.option, 0, timeout),
             calendar: calendar::Calendar::new(),
@@ -619,6 +624,11 @@ impl Menu {
     /// bind; the app's own keys (reset, ...) stay out of it until then.
     pub fn capturing(&self) -> bool {
         self.state == St::Page && self.page == Page::Controls && self.controls.capturing()
+    }
+
+    /// GameCoob: app n of the Apps page (volume id, path).
+    pub fn app(&self, n: usize) -> Option<(String, String)> {
+        self.apps.apps.get(n).map(|a| (a.vol.clone(), a.path.clone()))
     }
 
     /// Show a short note in the current submenu (e.g. a firmware error).
@@ -724,6 +734,9 @@ impl Menu {
                     }
                     if pg == subcube::Page::BootNow {
                         self.boot.enter();
+                    }
+                    if pg == subcube::Page::Apps {
+                        self.apps.enter(&mut *self.vols);
                     }
                     self.next = St::Page;
                 }
@@ -1255,6 +1268,13 @@ impl Menu {
                     }
                 };
             }
+            if self.page == Page::Apps {
+                return match self.apps.update(p) {
+                    apps::Upd::Stay => (St::Page, None),
+                    apps::Upd::Back => (self.page.face(), None),
+                    apps::Upd::Start(i) => (St::Page, Some(Action::StartApp(i as u16))),
+                };
+            }
             if p.b {
                 return (self.page.face(), None);
             }
@@ -1631,6 +1651,11 @@ impl Menu {
         }
         if self.page == Page::Controls {
             self.controls.draw(ui, ma, &self.info.controls, t);
+            self.draw_message(ui, ma, t);
+            return;
+        }
+        if self.page == Page::Apps {
+            self.apps.draw(ui, ma, t);
             self.draw_message(ui, ma, t);
             return;
         }
