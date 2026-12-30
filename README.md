@@ -68,6 +68,10 @@ The matching decompilation of the IPL's BS2 program lives in [decomp/](decomp/RE
   tools in `\EFI\GameCoob\Apps`. GameCoob keeps the PC's other processors
   while an app runs, so an app that wants them (a multi-core memory test)
   gets only the first one for now.
+- **System information.** Settings ▲ Firmware ▸ System information shows
+  the processor, how many cores, memory, the system and board names, BIOS
+  version and date (from SMBIOS), the UEFI version, Secure Boot and the
+  screen mode.
 - **BIOS settings.** Settings ▲ Firmware lists the PC's own setup pages
   (whatever the firmware publishes as HII forms) and their options with
   their current values. Left / Right (or A) change an option; nothing is

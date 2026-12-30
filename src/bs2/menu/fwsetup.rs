@@ -38,6 +38,8 @@ enum View {
     Review,
     Backups(Vec<String>),
     Restore(String),
+    /// System information ([`FwSetup::info`]).
+    Info,
 }
 
 struct Level {
@@ -50,6 +52,8 @@ struct Level {
 enum Act {
     /// Not selectable.
     None,
+    /// Selectable (to scroll and read its help), does nothing.
+    Show,
     System,
     Open(View),
     Edit { set: usize, form: usize, item: usize },
@@ -96,11 +100,13 @@ pub struct FwSetup {
     db: Option<Db>,
     error: Option<String>,
     stack: Vec<Level>,
+    /// System information rows (label, value), set by the menu.
+    pub info: Vec<(String, String)>,
 }
 
 impl FwSetup {
     pub fn new() -> FwSetup {
-        FwSetup { db: None, error: None, stack: alloc::vec![Level { view: View::Root, sel: 0, top: 0 }] }
+        FwSetup { db: None, error: None, stack: alloc::vec![Level { view: View::Root, sel: 0, top: 0 }], info: Vec::new() }
     }
 
     /// Back to the top list (the page was entered again).
@@ -139,6 +145,7 @@ impl FwSetup {
             }
             View::Review => String::from("Review"),
             View::Backups(_) | View::Restore(_) => String::from("Backups"),
+            View::Info => String::from("System"),
         }
     }
 
@@ -149,6 +156,10 @@ impl FwSetup {
             View::Root => {
                 let mut r = Row::new("System menu", Act::System);
                 r.help = String::from("Firmware setup, restart, power off and GameCoob's own switches.");
+                v.push(r);
+                let mut r = Row::new("System information", Act::Open(View::Info));
+                r.value = String::from(">");
+                r.help = String::from("Processor, memory, board, firmware and Secure Boot.");
                 v.push(r);
                 if let Some(e) = &self.error {
                     v.push(Row::new(e.clone(), Act::None));
@@ -252,6 +263,18 @@ impl FwSetup {
                 v.push(r);
                 v.push(Row::new("Keep editing", Act::Back));
             }
+            View::Info => {
+                for (k, val) in &self.info {
+                    let mut r = Row::new(k.clone(), Act::Show);
+                    r.value = val.clone();
+                    // the whole value, where the row cuts it short
+                    r.help = format!("{k}: {val}");
+                    v.push(r);
+                }
+                if v.is_empty() {
+                    v.push(Row::new("Nothing to show.", Act::None));
+                }
+            }
             View::Backups(files) => {
                 if files.is_empty() {
                     v.push(Row::new("No backups yet.", Act::None));
@@ -344,7 +367,7 @@ impl FwSetup {
             return out;
         }
         match act {
-            Act::None | Act::Edit { .. } => {}
+            Act::None | Act::Show | Act::Edit { .. } => {}
             Act::Locked(why) => {
                 sound::play(se::BUZZER);
                 out.note = Some(String::from(why));
@@ -504,7 +527,9 @@ impl FwSetup {
             } else {
                 white
             };
-            let v = cp1252(&clip(&r.value, 22));
+            // System information's values are the point of that list
+            let keep = if matches!(self.stack.last().map(|l| &l.view), Some(View::Info)) { 34 } else { 22 };
+            let v = cp1252(&clip(&r.value, keep));
             let room = x1 - x0 - if r.value.is_empty() { 0.0 } else { ma.font.width(&v, size, 0.0) + 20.0 };
             let label = fit(ma, &r.label, size, room);
             ui.label(&ma.font, x0 + 2.0, y + 2.0, size, &label, shadow, 2);

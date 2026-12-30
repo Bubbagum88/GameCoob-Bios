@@ -421,6 +421,8 @@ pub struct SysInfo {
     pub boot: Vec<BootRow>,
     /// BootCurrent: the entry GameCoob was started from.
     pub boot_current: Option<u16>,
+    /// System information rows (label, value) for the Firmware page.
+    pub system: Vec<(String, String)>,
     /// Auto boot: seconds the menu waits before it boots the first entry
     /// that is on (0 = off).
     pub auto_boot: u8,
@@ -736,6 +738,7 @@ impl Menu {
                 Some(Target::Page(pg)) => {
                     self.page = pg;
                     if pg == subcube::Page::Firmware {
+                        self.fwsetup.info = self.info.system.clone();
                         self.fwsetup.enter();
                     }
                     if pg == subcube::Page::Controls {

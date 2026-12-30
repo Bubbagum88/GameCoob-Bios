@@ -38,7 +38,8 @@ Language: Rust with the [`uefi`](https://crates.io/crates/uefi) crate, `no_std`.
       under a GameCoob vendor GUID: intro on/off, palette, countdown, resolution
 - [ ] Pick the best GOP mode (native resolution) and scale the UI with it
 - [ ] Smoother text: a proportional font of our own design, anti-aliased
-- [ ] System info page: CPU, memory, firmware version, Secure Boot state
+- [x] System info page: CPU, memory, firmware version, Secure Boot state
+      (Settings ▲ Firmware ▸ System information)
 - [ ] Calendar/clock page in the spirit of the console's calendar screen
 
 ## Phase 3: Look and feel closer to the console

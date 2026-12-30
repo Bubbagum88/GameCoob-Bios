@@ -162,13 +162,14 @@ impl Audio {
 }
 
 /// What the menu shows about this PC.
-fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings) -> SysInfo {
+fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings, screen: (usize, usize)) -> SysInfo {
     SysInfo {
         time: now_time(),
         entries: crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect(),
         boot: boot_rows(),
         boot_current: crate::vars::boot_current(),
         auto_boot: crate::vars::auto_boot(),
+        system: crate::sysinfo::collect(screen),
         timeout: crate::vars::timeout().unwrap_or(5).min(crate::firmware::MAX_TIMEOUT),
         vendor: system::firmware_vendor().to_string(),
         fw_ui: crate::vars::firmware_ui_supported(),
@@ -327,6 +328,7 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
     let mut bs2 = Bs2Main::new(assets, drive, load_cards(&boot_paths), Box::new(UefiVolumes), Box::new(crate::setup::UefiSetup));
     let launcher = crate::launcher::Launcher::load();
     let cores = Cores::open();
+    let screen = gop.current_mode_info().resolution();
     // Rendered at the screen's resolution, adjusted to keep up with the logic.
     let mut res = ResScale::new(cv);
     let mut stats = Stats::default();
@@ -428,7 +430,7 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
                     AppAction::Stats => show_stats = !show_stats,
                 }
             }
-            if let Some(act) = bs2.update(assets, ma, &input, || sys_info(launcher.rows(), &binds)) {
+            if let Some(act) = bs2.update(assets, ma, &input, || sys_info(launcher.rows(), &binds, screen)) {
                 if let (Action::SetControls, Some(m)) = (act, &mut bs2.menu) {
                     binds = m.info.controls.clone();
                     keys = Keyboard::new(&binds.keys);

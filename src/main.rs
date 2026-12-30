@@ -34,6 +34,7 @@ mod launcher;
 mod ramdisk;
 mod sdk;
 mod setup;
+mod sysinfo;
 mod vars;
 
 use core::time::Duration;
