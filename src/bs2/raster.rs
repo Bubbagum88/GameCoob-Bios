@@ -6,6 +6,7 @@
 use super::shader::{FastTex, F4};
 use crate::sdk::gx::GxDraw;
 use alloc::vec;
+use wide::{CmpGe, CmpGt, CmpLe};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
@@ -49,21 +50,44 @@ pub struct State {
     pub cull: u8,
 }
 
+/// The frame being drawn: linear 0..1 color with one plane per channel
+/// (so four neighbouring pixels load and blend as one vector each), and
+/// depth.
 pub struct Target {
     pub w: usize,
     pub h: usize,
-    pub color: Vec<[f32; 3]>,
+    /// R, G and B planes, `w * h` each, row by row.
+    pub color: [Vec<f32>; 3],
     pub depth: Vec<f32>,
 }
 
 impl Target {
     pub fn new(w: usize, h: usize) -> Self {
-        Target { w, h, color: vec![[0.0; 3]; w * h], depth: vec![1.0; w * h] }
+        Target { w, h, color: core::array::from_fn(|_| vec![0.0; w * h]), depth: vec![1.0; w * h] }
     }
 
     pub fn clear(&mut self, c: [f32; 3]) {
-        self.color.fill(c);
+        for (p, &v) in self.color.iter_mut().zip(&c) {
+            p.fill(v);
+        }
         self.depth.fill(1.0);
+    }
+
+    /// Pixel `i` (row-major) as RGB.
+    #[allow(dead_code)] // host tools and tests
+    #[inline]
+    pub fn pixel(&self, i: usize) -> [f32; 3] {
+        [self.color[0][i], self.color[1][i], self.color[2][i]]
+    }
+
+    /// The frame as RGBA bytes, rounded (for the host tools' PNGs).
+    #[allow(dead_code)]
+    pub fn rgba8(&self) -> Vec<u8> {
+        let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        (0..self.w * self.h).flat_map(|i| {
+            let p = self.pixel(i);
+            [q(p[0]), q(p[1]), q(p[2]), 255]
+        }).collect()
     }
 }
 
@@ -91,7 +115,7 @@ impl Sh<'_> {
     #[inline]
     fn texcoords(&self) -> usize {
         match self {
-            Sh::Gx(_) => MAX_TC,
+            Sh::Gx(d) => d.shader.texcoords().min(MAX_TC),
             Sh::Modulate { .. } => 1,
             Sh::Flat => 0,
         }
@@ -140,7 +164,7 @@ impl Work for Job<'_> {
 /// A display list rasterized in horizontal bands, so several processors can
 /// each take bands (`work`) without touching the same rows.
 pub struct Job<'a> {
-    color: *mut [f32; 3],
+    color: [*mut f32; 3],
     depth: *mut f32,
     w: usize,
     h: usize,
@@ -156,7 +180,7 @@ unsafe impl Send for Job<'_> {}
 impl<'a> Job<'a> {
     pub fn new(t: &'a mut Target, prims: &'a [Prim<'a>], band_h: usize) -> Job<'a> {
         Job {
-            color: t.color.as_mut_ptr(),
+            color: [t.color[0].as_mut_ptr(), t.color[1].as_mut_ptr(), t.color[2].as_mut_ptr()],
             depth: t.depth.as_mut_ptr(),
             w: t.w,
             h: t.h,
@@ -268,6 +292,7 @@ impl<'a> Job<'a> {
             let ey0 = F4::splat(e0.1 * fy);
             let ey1 = F4::splat(e1.1 * fy);
             let mut x = xa;
+            let (zs, ones) = (F4::splat(0.0), F4::splat(1.0));
             while x <= xb {
                 let n = ((xb - x + 1) as usize).min(4);
                 let fx = F4::splat(x as f32) + F4::from([0.5, 1.5, 2.5, 3.5]);
@@ -275,18 +300,17 @@ impl<'a> Job<'a> {
                 let w1 = (F4::splat(e1.0) * fx + ey1 + F4::splat(e1.2)).max(zero);
                 let w2 = (one - w0 - w1).max(zero);
                 let z = w0 * F4::splat(a.z) + w1 * F4::splat(b.z) + w2 * F4::splat(c.z);
-                let za = z.to_array();
                 let i0 = row + x as usize;
-                let mut live = [false; 4];
-                let mut any = false;
-                for l in 0..n {
-                    let zl = za[l];
-                    // SAFETY: lane l < n stays on this row and band.
-                    live[l] = (0.0..=1.0).contains(&zl) && !(st.z_compare && zl > unsafe { *self.depth.add(i0 + l) });
-                    any |= live[l];
-                }
                 x += 4;
-                if !any {
+                // SAFETY: lanes < n stay on this row and band; a full
+                // group of four is read and written whole, a shorter one
+                // (at the row's end) through a copy of its n lanes.
+                let old_z = unsafe { load4(self.depth, i0, n) };
+                let mut live = z.cmp_ge(zs) & z.cmp_le(ones) & LANES[n];
+                if st.z_compare {
+                    live = live & !z.cmp_gt(old_z);
+                }
+                if live.move_mask() == 0 {
                     continue;
                 }
                 // Perspective-correct weights (2D and orthographic
@@ -307,34 +331,66 @@ impl<'a> Job<'a> {
                     }
                 }
                 let (out, pass) = p.sh.shade4(color, &uv);
-                let out = out.map(|v| v.to_array());
-                for l in 0..n {
-                    if !live[l] || !pass[l] {
-                        continue;
-                    }
-                    let i = i0 + l;
-                    let d = unsafe { &mut *self.color.add(i) };
-                    match st.blend {
-                        BlendMode::None => *d = [out[0][l], out[1][l], out[2][l]],
-                        BlendMode::Alpha => {
-                            let al = out[3][l].clamp(0.0, 1.0);
-                            for k in 0..3 {
-                                d[k] = out[k][l] * al + d[k] * (1.0 - al);
-                            }
-                        }
-                        BlendMode::Add => {
-                            let al = out[3][l].clamp(0.0, 1.0);
-                            for k in 0..3 {
-                                d[k] = (d[k] + out[k][l] * al).min(1.0);
-                            }
-                        }
-                    }
-                    if st.z_update {
-                        unsafe { *self.depth.add(i) = za[l] };
-                    }
+                if pass != [true; 4] {
+                    live = live & F4::from(pass.map(|p| if p { f32::from_bits(!0) } else { 0.0 }));
+                }
+                let al = match st.blend {
+                    BlendMode::None => zero,
+                    _ => out[3].max(zero).min(one),
+                };
+                for k in 0..3 {
+                    let d = unsafe { load4(self.color[k], i0, n) };
+                    let v = match st.blend {
+                        BlendMode::None => out[k],
+                        BlendMode::Alpha => out[k] * al + d * (one - al),
+                        BlendMode::Add => (d + out[k] * al).min(one),
+                    };
+                    unsafe { store4(self.color[k], i0, n, live.blend(v, d)) };
+                }
+                if st.z_update {
+                    unsafe { store4(self.depth, i0, n, live.blend(z, old_z)) };
                 }
             }
         }
+    }
+}
+
+/// All-ones lanes for the first n of four.
+const LANES: [F4; 5] = {
+    const T: f32 = f32::from_bits(!0);
+    [
+        F4::new([0.0, 0.0, 0.0, 0.0]),
+        F4::new([T, 0.0, 0.0, 0.0]),
+        F4::new([T, T, 0.0, 0.0]),
+        F4::new([T, T, T, 0.0]),
+        F4::new([T, T, T, T]),
+    ]
+};
+
+/// Lanes `i..i + n` of a plane (n <= 4); the others read as zero.
+#[inline(always)]
+unsafe fn load4(p: *const f32, i: usize, n: usize) -> F4 {
+    if n == 4 {
+        // SAFETY: the caller owns p[i..i + 4].
+        F4::from(unsafe { core::ptr::read_unaligned(p.add(i) as *const [f32; 4]) })
+    } else {
+        let mut v = [0.0; 4];
+        // SAFETY: the caller owns p[i..i + n].
+        unsafe { core::ptr::copy_nonoverlapping(p.add(i), v.as_mut_ptr(), n) };
+        F4::from(v)
+    }
+}
+
+/// Write the first n lanes of `v` to `p[i..i + n]`.
+#[inline(always)]
+unsafe fn store4(p: *mut f32, i: usize, n: usize, v: F4) {
+    let v = v.to_array();
+    if n == 4 {
+        // SAFETY: the caller owns p[i..i + 4].
+        unsafe { core::ptr::write_unaligned(p.add(i) as *mut [f32; 4], v) };
+    } else {
+        // SAFETY: the caller owns p[i..i + n].
+        unsafe { core::ptr::copy_nonoverlapping(v.as_ptr(), p.add(i), n) };
     }
 }
 
@@ -350,4 +406,232 @@ fn floorf(x: f32) -> f32 {
 fn ceilf(x: f32) -> f32 {
     let i = x as i32 as f32;
     if i < x { i + 1.0 } else { i }
+}
+
+/// How a frame maps onto the screen picture: the source columns each
+/// picture column averages (one when enlarging), worked out once per size.
+pub struct ScaleMap {
+    pub sw: usize,
+    pub sh: usize,
+    pub pw: usize,
+    pub ph: usize,
+    span: Vec<(usize, usize)>,
+    /// 1 / columns in each span.
+    inv: Vec<f32>,
+    /// Shrinking (box filter), or enlarging (nearest neighbour).
+    down: bool,
+}
+
+impl ScaleMap {
+    pub fn new(sw: usize, sh: usize, pw: usize, ph: usize) -> ScaleMap {
+        let span: Vec<(usize, usize)> = (0..pw)
+            .map(|x| {
+                let x0 = x * sw / pw;
+                (x0, ((x + 1) * sw / pw).max(x0 + 1).min(sw))
+            })
+            .collect();
+        let inv = span.iter().map(|&(a, b)| 1.0 / (b - a) as f32).collect();
+        ScaleMap { sw, sh, pw, ph, span, inv, down: sw >= pw && sh >= ph }
+    }
+
+    /// Scratch floats [`Target::scale_row`] can use when shrinking (none
+    /// otherwise).
+    pub fn scratch_len(&self) -> usize {
+        if self.down && (self.sw, self.sh) != (self.pw, self.ph) { 3 * (self.sw + self.pw) } else { 0 }
+    }
+
+    fn rows(&self, y: usize) -> (usize, usize) {
+        let r0 = y * self.sh / self.ph;
+        (r0, ((y + 1) * self.sh / self.ph).max(r0 + 1).min(self.sh))
+    }
+}
+
+/// A 0..1 color as a screen pixel, 0x00RRGGBB (the byte order of a GOP
+/// `BltPixel`).
+#[inline]
+fn pack(r: f32, g: f32, b: f32) -> u32 {
+    let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0) as u32;
+    q(b) | q(g) << 8 | q(r) << 16
+}
+
+/// [`pack`] on four pixels.
+#[inline(always)]
+fn pack4(r: F4, g: F4, b: F4) -> [u32; 4] {
+    let (zero, one, k) = (F4::splat(0.0), F4::splat(1.0), F4::splat(255.0));
+    let q = |v: F4| -> wide::i32x4 { (v.max(zero).min(one) * k).fast_trunc_int() };
+    let p: wide::i32x4 = q(b) | (q(g) << 8) | (q(r) << 16);
+    p.to_array().map(|v| v as u32)
+}
+
+/// [`pack`] a row of pixels into `out`.
+fn pack_row(r: &[f32], g: &[f32], b: &[f32], out: &mut [u32]) {
+    let n = r.len();
+    let mut x = 0;
+    while x + 4 <= n {
+        let ld = |p: &[f32]| F4::from([p[x], p[x + 1], p[x + 2], p[x + 3]]);
+        out[x..x + 4].copy_from_slice(&pack4(ld(r), ld(g), ld(b)));
+        x += 4;
+    }
+    for x in x..n {
+        out[x] = pack(r[x], g[x], b[x]);
+    }
+}
+
+impl Target {
+    /// Picture row `y` of this frame scaled by `m`, as packed pixels
+    /// (`m.pw` of them). Allocates nothing: other processors run this, and
+    /// UEFI memory services are for the boot processor only. `sum`, if
+    /// given (at least [`ScaleMap::scratch_len`] long), speeds up shrinking.
+    pub fn scale_row(&self, m: &ScaleMap, y: usize, out: &mut [u32], sum: Option<&mut [f32]>) {
+        let (pw, sw) = (m.pw, m.sw);
+        let out = &mut out[..pw];
+        let (r0, r1) = m.rows(y);
+        let [cr, cg, cb] = &self.color;
+        let o = r0 * sw;
+        if sw == pw && r1 - r0 == 1 {
+            // Same size: only convert.
+            pack_row(&cr[o..o + sw], &cg[o..o + sw], &cb[o..o + sw], out);
+            return;
+        }
+        if !m.down {
+            // Enlarging (pw > sw): convert the source row into the end of
+            // the output row, then repeat its pixels from the left. Source
+            // pixel c of picture column x sits at pw - sw + c >= x, so it is
+            // read before anything overwrites it.
+            let tail = pw - sw;
+            pack_row(&cr[o..o + sw], &cg[o..o + sw], &cb[o..o + sw], &mut out[tail..]);
+            for x in 0..pw {
+                out[x] = out[tail + m.span[x].0];
+            }
+            return;
+        }
+        let k_rows = 1.0 / (r1 - r0) as f32;
+        if let Some(sum) = sum.filter(|s| s.len() >= m.scratch_len()) {
+            // Box filter: add up the rows first (whole rows at a time), then
+            // each picture column's span of that sum.
+            let (sr, rest) = sum.split_at_mut(sw);
+            let (sg, rest) = rest.split_at_mut(sw);
+            let (sb, rest) = rest.split_at_mut(sw);
+            for (s, p) in [(&mut *sr, cr), (&mut *sg, cg), (&mut *sb, cb)] {
+                s.copy_from_slice(&p[o..o + sw]);
+                for sy in r0 + 1..r1 {
+                    for (a, v) in s.iter_mut().zip(&p[sy * sw..sy * sw + sw]) {
+                        *a += v;
+                    }
+                }
+            }
+            // Averages into three rows, then packed four pixels at a time.
+            let (ar, rest) = rest.split_at_mut(pw);
+            let (ag, rest) = rest.split_at_mut(pw);
+            let ab = &mut rest[..pw];
+            for (x, (&(c0, c1), &inv)) in m.span.iter().zip(&m.inv).enumerate() {
+                let add = |s: &[f32]| match c1 - c0 {
+                    1 => s[c0],
+                    2 => s[c0] + s[c0 + 1],
+                    _ => s[c0..c1].iter().sum::<f32>(),
+                };
+                let k = k_rows * inv;
+                (ar[x], ag[x], ab[x]) = (add(sr) * k, add(sg) * k, add(sb) * k);
+            }
+            pack_row(ar, ag, ab, out);
+            return;
+        }
+        // Box filter without scratch space, four picture columns at a time.
+        let avg = |x: usize| {
+            let (c0, c1) = m.span[x];
+            // Spans are one to a few columns wide; the short ones without
+            // an inner loop.
+            let add = |p: &[f32]| {
+                let mut s = 0.0;
+                for sy in r0..r1 {
+                    let i = sy * sw + c0;
+                    s += match c1 - c0 {
+                        1 => p[i],
+                        2 => p[i] + p[i + 1],
+                        n => p[i..i + n].iter().sum::<f32>(),
+                    };
+                }
+                s
+            };
+            let k = k_rows * m.inv[x];
+            [add(cr) * k, add(cg) * k, add(cb) * k]
+        };
+        let mut x = 0;
+        while x + 4 <= pw {
+            let px: [[f32; 3]; 4] = core::array::from_fn(|l| avg(x + l));
+            let ch = |k: usize| F4::from([px[0][k], px[1][k], px[2][k], px[3][k]]);
+            out[x..x + 4].copy_from_slice(&pack4(ch(0), ch(1), ch(2)));
+            x += 4;
+        }
+        for x in x..pw {
+            let [r, g, b] = avg(x);
+            out[x] = pack(r, g, b);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The scale as it was done before `scale_row` (per pixel box sums).
+    fn reference(t: &Target, pw: usize, ph: usize) -> Vec<u32> {
+        let (sw, sh) = (t.w, t.h);
+        let down = sw >= pw && sh >= ph;
+        let mut out = Vec::new();
+        for y in 0..ph {
+            let (r0, r1) = (y * sh / ph, ((y + 1) * sh / ph).max(y * sh / ph + 1).min(sh));
+            for x in 0..pw {
+                let c0 = x * sw / pw;
+                let c1 = ((x + 1) * sw / pw).max(c0 + 1).min(sw);
+                if !down {
+                    let p = t.pixel(r0 * sw + c0);
+                    out.push(pack(p[0], p[1], p[2]));
+                    continue;
+                }
+                let mut a = [0.0f32; 3];
+                for sy in r0..r1 {
+                    for sx in c0..c1 {
+                        let p = t.pixel(sy * sw + sx);
+                        for k in 0..3 {
+                            a[k] += p[k];
+                        }
+                    }
+                }
+                let k = 1.0 / ((r1 - r0) * (c1 - c0)) as f32;
+                out.push(pack(a[0] * k, a[1] * k, a[2] * k));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn scale_matches_reference() {
+        for (sw, sh, pw, ph) in [(64, 45, 64, 45), (67, 45, 67, 45), (128, 90, 64, 45), (100, 70, 64, 45), (40, 30, 64, 45), (64, 45, 37, 29)] {
+            let mut t = Target::new(sw, sh);
+            for i in 0..sw * sh {
+                // Some values outside 0..1 too, to check the clamp.
+                let v = |k: usize| ((i * 7 + k * 13) % 97) as f32 / 90.0 - 0.02;
+                for k in 0..3 {
+                    t.color[k][i] = v(k);
+                }
+            }
+            let m = ScaleMap::new(sw, sh, pw, ph);
+            let want = reference(&t, pw, ph);
+            for scratch in [false, true] {
+            let mut got = vec![0u32; pw * ph];
+            let mut sum = vec![0.0; m.scratch_len()];
+            for y in 0..ph {
+                t.scale_row(&m, y, &mut got[y * pw..(y + 1) * pw], scratch.then_some(&mut sum[..]));
+            }
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                // Summing in another order may move a channel by one step.
+                for s in [0, 8, 16] {
+                    let (a, b) = ((g >> s) & 0xFF, (w >> s) & 0xFF);
+                    assert!(a.abs_diff(b) <= 1, "{sw}x{sh}->{pw}x{ph} pixel {i}: {g:06x} vs {w:06x}");
+                }
+            }
+            }
+        }
+    }
 }

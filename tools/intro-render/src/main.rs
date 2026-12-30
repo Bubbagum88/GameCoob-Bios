@@ -62,11 +62,7 @@ fn main() {
                 });
             });
             let ms = t0.elapsed().as_secs_f64() * 1e3;
-            let rgba: Vec<u8> = target
-                .color
-                .iter()
-                .flat_map(|c| [c[0], c[1], c[2]].map(|x| (x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8).into_iter().chain([255]))
-                .collect();
+            let rgba: Vec<u8> = target.rgba8();
             png::write_rgba(&out.join(format!("f{f:04}.png")), target.w, target.h, &rgba).unwrap();
             println!("frame {f}: phase {:?} state {:?} ({:.1} ms)", intro.phase(), intro.state, ms);
         }

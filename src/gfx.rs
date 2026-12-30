@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use crate::bs2::raster::Work;
+use crate::bs2::raster::{ScaleMap, Target, Work};
 use uefi::proto::console::gop::{BltOp, BltPixel, BltRegion, GraphicsOutput};
 
 /// The GameCube's 480-line picture has 448 active lines.
@@ -20,8 +20,13 @@ pub struct Canvas {
     y0: usize,
     pub pw: usize,
     pub ph: usize,
-    px: Vec<BltPixel>,
-    span: Vec<(usize, usize)>,
+    /// The picture, one 0x00RRGGBB pixel each (a `BltPixel`'s layout).
+    px: Vec<u32>,
+    map: Option<ScaleMap>,
+    /// Scratch rows for shrinking, one per processor (up to SCRATCH_SLOTS;
+    /// any more do without). Allocated here because only the boot
+    /// processor may allocate.
+    scratch: Vec<Vec<f32>>,
     cleared: bool,
 }
 
@@ -41,35 +46,34 @@ impl Canvas {
             y0: (h - ph) / 2,
             pw: pic_w,
             ph,
-            px: vec![BltPixel::new(0, 0, 0); pic_w * ph],
-            span: Vec::new(),
+            px: vec![0; pic_w * ph],
+            map: None,
+            scratch: Vec::new(),
             cleared: false,
         }
     }
 
-    /// Scale a frame (`sw` x `sh`, linear 0..1 RGB) into the picture, on
-    /// as many processors as `par` runs the work on. A smaller frame is
-    /// enlarged with nearest-neighbour; a larger one is box-filtered down,
-    /// which smooths its edges (supersampling).
-    pub fn blit_frame(&mut self, src: &[[f32; 3]], sw: usize, sh: usize, par: &dyn Fn(&dyn Work)) {
+    /// Scale a frame (linear 0..1 RGB) into the picture, on as many
+    /// processors as `par` runs the work on. A smaller frame is enlarged
+    /// with nearest-neighbour; a larger one is box-filtered down, which
+    /// smooths its edges (supersampling); one the picture's size is only
+    /// converted.
+    pub fn blit_frame(&mut self, src: &Target, par: &dyn Fn(&dyn Work)) {
         let (pw, ph) = (self.pw, self.ph);
-        assert!(src.len() >= sw * sh);
-        // Source column span of each picture column (one column when enlarging).
-        self.span.clear();
-        self.span.extend((0..pw).map(|x| {
-            let x0 = x * sw / pw;
-            (x0, ((x + 1) * sw / pw).max(x0 + 1).min(sw))
-        }));
+        if !self.map.as_ref().is_some_and(|m| (m.sw, m.sh) == (src.w, src.h)) {
+            let m = ScaleMap::new(src.w, src.h, pw, ph);
+            let n = m.scratch_len();
+            self.scratch = if n > 0 { (0..SCRATCH_SLOTS).map(|_| vec![0.0; n]).collect() } else { Vec::new() };
+            self.map = Some(m);
+        }
         let job = Scale {
-            src: src.as_ptr(),
-            sw,
-            sh,
+            src,
+            map: self.map.as_ref().unwrap(),
             dst: self.px.as_mut_ptr(),
-            pw,
-            ph,
-            span: &self.span,
-            down: sw >= pw && sh >= ph,
             next: AtomicUsize::new(0),
+            scratch: self.scratch.as_mut_ptr(),
+            slots: self.scratch.len(),
+            next_slot: AtomicUsize::new(0),
         };
         par(&job);
     }
@@ -86,22 +90,16 @@ impl Canvas {
             self.cleared = true;
             let _ = gop.blt(BltOp::VideoFill { color: BltPixel::new(0, 0, 0), dest: (0, 0), dims: (self.w, self.h) });
         }
+        // SAFETY: BltPixel is four bytes (blue, green, red, reserved), the
+        // layout of each little-endian 0x00RRGGBB u32.
+        let px = unsafe { core::slice::from_raw_parts(self.px.as_ptr() as *const BltPixel, self.px.len()) };
         let _ = gop.blt(BltOp::BufferToVideo {
-            buffer: &self.px,
+            buffer: px,
             src: BltRegion::Full,
             dest: (self.x0, self.y0),
             dims: (self.pw, self.ph),
         });
     }
-}
-
-#[inline]
-fn to_px(p: [f32; 3]) -> BltPixel {
-    BltPixel::new(
-        (p[0].clamp(0.0, 1.0) * 255.0) as u8,
-        (p[1].clamp(0.0, 1.0) * 255.0) as u8,
-        (p[2].clamp(0.0, 1.0) * 255.0) as u8,
-    )
 }
 
 /// Picks the render resolution each frame from how long frames take: the
@@ -161,19 +159,19 @@ impl ResScale {
 
 /// One frame's scale, split into bands of rows that processors claim.
 struct Scale<'a> {
-    src: *const [f32; 3],
-    sw: usize,
-    sh: usize,
-    dst: *mut BltPixel,
-    pw: usize,
-    ph: usize,
-    span: &'a [(usize, usize)],
-    down: bool,
+    src: &'a Target,
+    map: &'a ScaleMap,
+    dst: *mut u32,
     next: AtomicUsize,
+    scratch: *mut Vec<f32>,
+    slots: usize,
+    next_slot: AtomicUsize,
 }
 
-// Bands are disjoint picture rows, claimed once each through `next`; the
-// source is only read.
+const SCRATCH_SLOTS: usize = 16;
+
+// Bands are disjoint picture rows, claimed once each through `next`;
+// scratch slots likewise through `next_slot`; the source is only read.
 unsafe impl Sync for Scale<'_> {}
 
 const SCALE_BAND: usize = 8;
@@ -181,39 +179,22 @@ const SCALE_BAND: usize = 8;
 impl Work for Scale<'_> {
     fn work(&self) -> usize {
         let mut did = 0;
+        let (pw, ph) = (self.map.pw, self.map.ph);
+        let slot = self.next_slot.fetch_add(1, Ordering::AcqRel);
+        // SAFETY: each slot index is handed out once; the Vec is only
+        // written through, never resized.
+        let mut sum = (slot < self.slots).then(|| unsafe { (&mut *self.scratch.add(slot)).as_mut_slice() });
         loop {
             let b = self.next.fetch_add(1, Ordering::AcqRel);
             let y0 = b * SCALE_BAND;
-            if y0 >= self.ph {
+            if y0 >= ph {
                 return did;
             }
             did += 1;
-            for y in y0..(y0 + SCALE_BAND).min(self.ph) {
-                // SAFETY: row `y` belongs to this band only; `src` holds
-                // `sw * sh` pixels (checked in `blit_frame`).
-                let dst = unsafe { core::slice::from_raw_parts_mut(self.dst.add(y * self.pw), self.pw) };
-                let (r0, r1) = (y * self.sh / self.ph, ((y + 1) * self.sh / self.ph).max(y * self.sh / self.ph + 1).min(self.sh));
-                if !self.down {
-                    let row = unsafe { core::slice::from_raw_parts(self.src.add(r0 * self.sw), self.sw) };
-                    for (d, &(c, _)) in dst.iter_mut().zip(self.span) {
-                        *d = to_px(row[c]);
-                    }
-                    continue;
-                }
-                let k_rows = 1.0 / (r1 - r0) as f32;
-                for (d, &(c0, c1)) in dst.iter_mut().zip(self.span) {
-                    let mut a = [0.0f32; 3];
-                    for sy in r0..r1 {
-                        let row = unsafe { core::slice::from_raw_parts(self.src.add(sy * self.sw + c0), c1 - c0) };
-                        for p in row {
-                            a[0] += p[0];
-                            a[1] += p[1];
-                            a[2] += p[2];
-                        }
-                    }
-                    let k = k_rows / (c1 - c0) as f32;
-                    *d = to_px([a[0] * k, a[1] * k, a[2] * k]);
-                }
+            for y in y0..(y0 + SCALE_BAND).min(ph) {
+                // SAFETY: row `y` belongs to this band only.
+                let dst = unsafe { core::slice::from_raw_parts_mut(self.dst.add(y * pw), pw) };
+                self.src.scale_row(self.map, y, dst, sum.as_deref_mut());
             }
         }
     }
