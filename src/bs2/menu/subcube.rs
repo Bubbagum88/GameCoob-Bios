@@ -151,25 +151,12 @@ impl Page {
         }
     }
 
-    /// The page's body lines.
-    pub fn lines(self, entries: &[(u16, String)], _fw_ui: bool) -> Vec<String> {
+    /// The page's body lines (pages that draw themselves have none).
+    pub fn lines(self) -> Vec<String> {
         let s = |t: &str| String::from(t);
         match self {
-            // drawn by fwsetup.rs
-            Page::Firmware => Vec::new(),
-            Page::BootNow => {
-                let mut v = Vec::new();
-                v.push(s("Start which system?"));
-                for (d, _) in entries.iter().take(BOOT_ROWS).map(|(n, d)| (d, n)) {
-                    v.push(d.clone());
-                }
-                if entries.is_empty() {
-                    v.push(s("No boot entries."));
-                }
-                v.push(s(""));
-                v.push(s("Changing the boot order comes later."));
-                v
-            }
+            // drawn by fwsetup.rs, boot.rs
+            Page::Firmware | Page::BootNow => Vec::new(),
             Page::Apps => [
                 "Start .efi apps from your drives:",
                 "the UEFI Shell, memory testers,",
@@ -200,9 +187,6 @@ impl Page {
         }
     }
 }
-
-/// Boot entries the Boot page lists.
-pub const BOOT_ROWS: usize = 8;
 
 /// Layout units per texel of the front face's labels (the IPL draws its
 /// 200 x 32 word pictures there at 168 x 27).

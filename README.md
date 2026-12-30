@@ -44,7 +44,7 @@ The matching decompilation of the IPL's BS2 program lives in [decomp/](decomp/RE
   (Options) keeps the same cube rolling: that side becomes a new front
   with its own sides, turned to and entered with A as on the console.
   Game: Game Play (up, the
-  console's screen), Boot (left, start an OS now), Apps (right).
+  console's screen), Boot (left), Apps (right).
   Memory: Memory Card (down, the console's screen), Files (left), Drives
   (right). Settings: Console
   (left, the Options screen), Firmware (up), Controls (down). Each sub-menu has at most three sides; the fourth, the way it rolled in, goes back.
@@ -52,6 +52,12 @@ The matching decompilation of the IPL's BS2 program lives in [decomp/](decomp/RE
   lettering, cut letter by letter from your dump's label pictures; the few
   letters the IPL never drew come from M PLUS 1p (SIL Open Font License). Drives is a
   placeholder for now.
+- **Boot order.** Game ◀ Boot is the firmware's boot menu: every boot
+  entry in `BootOrder` order. START boots one once (`BootNext`); A opens
+  Boot it now, Make it first, Move it (carry it up or down the list) and
+  Turn it off / on (the entry's `LOAD_OPTION_ACTIVE` bit, so the firmware
+  skips it). Changes are written at once. The entry GameCoob started from
+  (`BootCurrent`) and the last entry that is on can't be turned off.
 - **BIOS settings.** Settings ▲ Firmware lists the PC's own setup pages
   (whatever the firmware publishes as HII forms) and their options with
   their current values. Left / Right (or A) change an option; nothing is

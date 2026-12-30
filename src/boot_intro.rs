@@ -166,12 +166,19 @@ fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings) -
     SysInfo {
         time: now_time(),
         entries: crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect(),
+        boot: boot_rows(),
+        boot_current: crate::vars::boot_current(),
         timeout: crate::vars::timeout().unwrap_or(5).min(crate::firmware::MAX_TIMEOUT),
         vendor: system::firmware_vendor().to_string(),
         fw_ui: crate::vars::firmware_ui_supported(),
         games,
         controls: controls.clone(),
     }
+}
+
+fn boot_rows() -> Vec<crate::bs2::menu::BootRow> {
+    let rows = crate::vars::boot_list().into_iter();
+    rows.map(|e| crate::bs2::menu::BootRow { num: e.num, desc: e.desc, active: e.active }).collect()
 }
 
 fn now_time() -> [i32; 6] {
@@ -190,6 +197,9 @@ fn perform(a: Action, launcher: &crate::launcher::Launcher) -> Option<String> {
         // Needs the drive: carried out by the menu loop.
         Action::StartDisc => None,
         Action::SetTimeout(s) => firmware::save_timeout(s).err(),
+        // Saved by the caller, which has the menu's list.
+        Action::SetBootOrder => None,
+        Action::SetBootActive(n, on) => firmware::save_boot_active(n, on).err(),
         Action::SetMinimal(on) => firmware::save_minimal(on).err(),
         Action::SetCoobLogo(on) => firmware::save_coob_logo(on).err(),
         Action::SetIntroDelay(s) => firmware::save_intro_delay(s).err(),
@@ -422,6 +432,12 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
                         m.notify(e);
                     }
                 }
+                if let (Action::SetBootOrder, Some(m)) = (act, &mut bs2.menu) {
+                    let order: Vec<u16> = m.info.boot.iter().map(|r| r.num).collect();
+                    if let Err(e) = crate::firmware::save_boot_order(&order) {
+                        m.notify(e);
+                    }
+                }
                 let leaves = matches!(act, Action::Boot(_) | Action::Launch(_) | Action::StartDisc);
                 if let (true, Some(a)) = (leaves, &mut audio) {
                     a.close();
@@ -444,6 +460,11 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
                     if let Some(m) = &mut bs2.menu {
                         m.notify(msg);
                     }
+                }
+                // Show what the firmware really has now, written or not.
+                if let (Action::SetBootOrder | Action::SetBootActive(..), Some(m)) = (act, &mut bs2.menu) {
+                    m.info.boot = boot_rows();
+                    m.info.entries = crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect();
                 }
             }
             if bs2.menu.is_some() {

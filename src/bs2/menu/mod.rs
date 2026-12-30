@@ -21,6 +21,7 @@
 //! Memory Card side is labelled "Memory".
 
 pub mod backend;
+mod boot;
 pub mod card_image;
 pub mod explorer;
 pub mod volumes;
@@ -411,8 +412,14 @@ pub struct Pad {
 pub struct SysInfo {
     /// year, month 1..12, day, hour, minute, second
     pub time: [i32; 6],
-    /// (Boot#### number, description) in BootOrder order.
+    /// (Boot#### number, description) in BootOrder order, only the
+    /// entries that are on.
     pub entries: Vec<(u16, String)>,
+    /// Every visible boot entry in BootOrder order, off ones included
+    /// (the Boot page edits them).
+    pub boot: Vec<BootRow>,
+    /// BootCurrent: the entry GameCoob was started from.
+    pub boot_current: Option<u16>,
     pub timeout: u16,
     pub vendor: String,
     pub fw_ui: bool,
@@ -421,6 +428,15 @@ pub struct SysInfo {
     pub games: Vec<GameRow>,
     /// The key and gamepad bindings (the Controls page edits them).
     pub controls: crate::input::Bindings,
+}
+
+/// One firmware boot entry (Boot####) on the Boot page.
+#[derive(Clone, Default)]
+pub struct BootRow {
+    pub num: u16,
+    pub desc: String,
+    /// LOAD_OPTION_ACTIVE: the firmware tries it when booting.
+    pub active: bool,
 }
 
 /// One game in Game Play's game list.
@@ -442,6 +458,10 @@ pub enum Action {
     /// a PC disc, or launch a GameCube disc's game in its emulator.
     StartDisc,
     SetTimeout(u16),
+    /// Save the order of [`SysInfo::boot`] as BootOrder.
+    SetBootOrder,
+    /// Turn Boot#### on (true) or off.
+    SetBootActive(u16, bool),
     /// Save minimal mode (on or off).
     SetMinimal(bool),
     /// Save the intro logo option (true = "GAMECOOB").
@@ -499,7 +519,7 @@ pub struct Menu {
     pub lang: usize,
     slot_glow: [i16; 2],
     // Submenus.
-    boot_sel: usize,
+    boot: boot::BootPage,
     controls: controls::Controls,
     options: options::Options,
     calendar: calendar::Calendar,
@@ -571,7 +591,7 @@ impl Menu {
             guide_lang: 0,
             lang: 0,
             slot_glow: [0; 2],
-            boot_sel: 0,
+            boot: boot::BootPage::new(),
             controls: controls::Controls::new(),
             options: options::Options::new(&ma.option, 0, timeout),
             calendar: calendar::Calendar::new(),
@@ -701,6 +721,9 @@ impl Menu {
                     }
                     if pg == subcube::Page::Controls {
                         self.controls.enter();
+                    }
+                    if pg == subcube::Page::BootNow {
+                        self.boot.enter();
                     }
                     self.next = St::Page;
                 }
@@ -1213,24 +1236,27 @@ impl Menu {
                     controls::Upd::Changed => (St::Page, Some(Action::SetControls)),
                 };
             }
+            if self.page == Page::BootNow {
+                let mut note = None;
+                let r = self.boot.update(p, &mut self.info.boot, self.info.boot_current, &mut note);
+                if let Some(n) = note {
+                    self.notify(n);
+                }
+                return match r {
+                    boot::Upd::Stay => (St::Page, None),
+                    boot::Upd::Back => (self.page.face(), None),
+                    boot::Upd::Boot(num) => (St::Page, Some(Action::Boot(num))),
+                    boot::Upd::Order => (St::Page, Some(Action::SetBootOrder)),
+                    boot::Upd::Active(num, on) => {
+                        if let Some(r) = self.info.boot.iter_mut().find(|r| r.num == num) {
+                            r.active = on;
+                        }
+                        (St::Page, Some(Action::SetBootActive(num, on)))
+                    }
+                };
+            }
             if p.b {
                 return (self.page.face(), None);
-            }
-            if self.page == Page::BootNow {
-                // A list like Game Play's boot list: pick, A boots it
-                // once (BootNext).
-                let n = self.info.entries.len().min(subcube::BOOT_ROWS);
-                if p.up && self.boot_sel > 0 {
-                    self.boot_sel -= 1;
-                }
-                if p.down && self.boot_sel + 1 < n {
-                    self.boot_sel += 1;
-                }
-                if p.a {
-                    if let Some(&(num, _)) = self.info.entries.get(self.boot_sel) {
-                        return (St::Page, Some(Action::Boot(num)));
-                    }
-                }
             }
             return (St::Page, None);
         }
@@ -1608,9 +1634,13 @@ impl Menu {
             self.draw_message(ui, ma, t);
             return;
         }
-        let lines = self.page.lines(&self.info.entries, self.info.fw_ui);
-        let sel = (self.page == Page::BootNow && !self.info.entries.is_empty()).then_some(self.boot_sel + 1);
-        subcube::draw_page(ui, ma, self.page.title(), &lines, sel, t);
+        if self.page == Page::BootNow {
+            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, t);
+            self.draw_message(ui, ma, t);
+            return;
+        }
+        let lines = self.page.lines();
+        subcube::draw_page(ui, ma, self.page.title(), &lines, None, t);
         self.draw_message(ui, ma, t);
     }
 

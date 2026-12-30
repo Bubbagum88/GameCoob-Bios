@@ -29,7 +29,8 @@ Language: Rust with the [`uefi`](https://crates.io/crates/uefi) crate, `no_std`.
 
 ## Phase 2: A menu worth living in
 
-- [ ] Reorder `BootOrder`, enable/disable entries, and pick a default entry
+- [x] Reorder `BootOrder`, enable/disable entries, and pick a default entry
+      (Game ◀ Boot)
 - [ ] Our own auto-boot countdown (boot the default entry after N seconds
       unless a key is pressed), configurable from the menu
 - [ ] Settings page for GameCoob itself, stored in our own NVRAM variable
