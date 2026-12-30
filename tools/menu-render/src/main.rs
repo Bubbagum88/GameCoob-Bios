@@ -236,6 +236,7 @@ fn main() {
         .and_then(|r| r.split_once('x').map(|(w, h)| (w.parse().unwrap(), h.parse().unwrap())))
         .unwrap_or((bs2::render::EFB_W, bs2::render::EFB_H));
     let mut target = bs2::raster::Target::new(rw, rh);
+    let mut sticks: Option<input::StickSample> = None;
     for f in 1..=last {
         let keys = script.get(&f).cloned().unwrap_or_default();
         let has = |k: &str| keys.iter().any(|x| x == k);
@@ -297,6 +298,33 @@ fn main() {
                     _ => panic!("pad button {n}"),
                 };
             }
+            // gc:NAME is a GameCube controller button press on an adapter
+            // (a, b, x, y, z, l, r, start).
+            if let Some(n) = k.strip_prefix("gc:") {
+                input.gc_press |= match n {
+                    "a" => pad::PAD_BUTTON_A,
+                    "b" => pad::PAD_BUTTON_B,
+                    "x" => pad::PAD_BUTTON_X,
+                    "y" => pad::PAD_BUTTON_Y,
+                    "z" => pad::PAD_TRIGGER_Z,
+                    "l" => pad::PAD_TRIGGER_L,
+                    "r" => pad::PAD_TRIGGER_R,
+                    "start" => pad::PAD_BUTTON_START,
+                    _ => panic!("gc button {n}"),
+                };
+            }
+            // stick:LX,LY,RX,RY (raw, -32768..32767) puts pad 1's sticks
+            // there from this frame on, for calibrating; stick:...,a also
+            // presses its A.
+            if let Some(n) = k.strip_prefix("stick:") {
+                let v: Vec<&str> = n.split(',').collect();
+                let raw = [0, 1, 2, 3].map(|i| v[i].parse::<i16>().expect("stick value"));
+                sticks = Some(input::StickSample { dev: Default::default(), raw, a: v.get(4) == Some(&"a") });
+            }
+        }
+        input.sticks[0] = sticks;
+        if let Some(s) = &mut sticks {
+            s.a = false;
         }
         let in_menu = bs.menu.is_some();
         if std::env::var("PADTRACE").is_ok() && (bs.pads.menu.dirs_new | bs.pads.menu.button_down) != 0 {

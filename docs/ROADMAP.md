@@ -62,6 +62,8 @@ Language: Rust with the [`uefi`](https://crates.io/crates/uefi) crate, `no_std`.
       keyboard stays on alongside
 - [x] Controls page: remap keys and pad buttons, saved in a UEFI variable
       (`GameCoobControls`)
+- [x] Stick dead zone, per-pad stick calibration, rumble (Off / Weak /
+      Strong), GameCube adapter remaps, Switch Pro Controller over USB
 - [ ] Mouse/pointer support through the Simple Pointer protocol
 - [x] Intro audio through Intel HDA (own driver, `src/hda.rs`); the
       original sounds play only from the user's dump, none are shipped

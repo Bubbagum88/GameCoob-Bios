@@ -3,8 +3,10 @@
 gamepad support without hardware.
 
 Usage: scripts/fake-gamepad.py KIND PORT [EVENT...]
-  KIND   wiiu (Wii U GameCube adapter, 057e:0337), xbox360, or ds4 (a
-         generic HID gamepad: DualShock 4 style report descriptor)
+  KIND   wiiu (Wii U GameCube adapter, 057e:0337), xbox360, ds4 (a
+         generic HID gamepad: DualShock 4 style report descriptor), or
+         switch (Switch Pro Controller, 057e:2009: answers the USB
+         handshake, then sends full reports; rumble packets are logged)
   PORT   TCP port to listen on; start QEMU after this with
            -device qemu-xhci -chardev socket,id=pad,host=127.0.0.1,port=PORT
            -device usb-redir,chardev=pad
@@ -104,6 +106,40 @@ def ds4_report(held):
     return bytes([0x01, min(lx, 255), min(ly, 255), 128, 128, b & 255, b >> 8 & 255, b >> 16 & 255, 0, 0])
 
 
+# Replies the Switch Pro Controller owes, sent ahead of its next report.
+SWITCH_REPLIES = []
+
+
+def switch_state(held):
+    """Buttons and sticks as in report 0x30, bytes 3..11."""
+    bs = {b for (_, b) in held}
+    # By position, like GameCoob reads them: a = bottom (B), b = right (A),
+    # x = left (Y), y = top (X); z = R, l / r = ZL / ZR.
+    right = sum(m for n, m in [("x", 1), ("y", 2), ("a", 4), ("b", 8), ("z", 0x40), ("r", 0x80)] if n in bs)
+    mid = sum(m for n, m in [("back", 1), ("start", 2), ("guide", 0x10)] if n in bs)
+    left = sum(m for n, m in [("down", 1), ("up", 2), ("right", 4), ("left", 8), ("l", 0x80)] if n in bs)
+    lx = ly = 2048
+    for n, (dx, dy) in STICKS.items():
+        if n in bs:
+            lx, ly = 2048 + 1400 * dx, 2048 + 1400 * dy
+    stick = lambda x, y: bytes([x & 255, (x >> 8) & 15 | (y & 15) << 4, y >> 4])
+    return bytes([right, mid, left]) + stick(lx, ly) + stick(2048, 2048)
+
+
+def switch_report(held):
+    if SWITCH_REPLIES:
+        return SWITCH_REPLIES.pop(0)
+    return (bytes([0x30, 0, 0x8E]) + switch_state(held) + b"\0").ljust(64, b"\0")
+
+
+def switch_out(data, held):
+    """Answer an OUT packet: the handshake commands and subcommands."""
+    if data[0] == 0x80 and data[1] in (1, 2, 3):
+        SWITCH_REPLIES.append(bytes([0x81, data[1]]).ljust(64, b"\0"))
+    elif data[0] == 0x01 and len(data) > 10:
+        SWITCH_REPLIES.append((bytes([0x21, 0, 0x8E]) + switch_state(held) + bytes([0, 0x80, data[10]])).ljust(64, b"\0"))
+
+
 KINDS = {
     "wiiu": dict(
         dev=device(0x057E, 0x0337), iface=(3, 0, 0), extra=hid_desc(WIIU_REPORT), report_desc=WIIU_REPORT,
@@ -114,6 +150,9 @@ KINDS = {
     "ds4": dict(
         dev=device(0x054C, 0x05C4), iface=(3, 0, 0), extra=hid_desc(DS4_REPORT), report_desc=DS4_REPORT,
         eps=[(0x84, 64, 5), (0x03, 64, 5)], report=ds4_report),
+    "switch": dict(
+        dev=device(0x057E, 0x2009), iface=(3, 0, 0), extra=hid_desc(DS4_REPORT), report_desc=DS4_REPORT,
+        eps=[(0x81, 64, 8), (0x01, 64, 8)], report=switch_report, out=switch_out),
 }
 
 
@@ -193,7 +232,7 @@ def main():
             data = kind["report"](held)
             # On change, else a few times a second: QEMU queues what the
             # guest has not polled yet, so a steady stream would lag.
-            if data == state.get("last") and t - state.get("sent", 0) < 0.25:
+            if data == state.get("last") and t - state.get("sent", 0) < 0.25 and not SWITCH_REPLIES:
                 continue
             state["last"], state["sent"] = data, t
             for ep in list(receiving):
@@ -265,7 +304,11 @@ def main():
             send(INT_STATUS, id_, bytes([OK, payload[0]]))
         elif ty == INTERRUPT:
             ep, _, ln = struct.unpack("<BBH", payload[:4])
-            log(f"interrupt OUT {ep:02x}: {payload[4:].hex()}")
+            sent = payload[4:].rstrip(b"\0").hex() or "00"
+            log(f"interrupt OUT {ep:02x}: {sent}")
+            if "out" in kind:
+                t = time.time() - t_start
+                kind["out"](payload[4:], {(p, b) for t0, t1, p, bs in events if t0 <= t < t1 for b in bs})
             send(INTERRUPT, id_, struct.pack("<BBH", ep, OK, ln))
         elif ty == RESET:
             log("reset")

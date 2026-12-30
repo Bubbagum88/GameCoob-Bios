@@ -114,6 +114,10 @@ pub struct FrameInput {
     /// pressed, for the Controls page.
     pub key: Option<crate::input::KeyCode>,
     pub pad_press: u32,
+    /// GameCoob: GameCube controller buttons newly pressed on an adapter,
+    /// and each pad's raw sticks, for the Controls page.
+    pub gc_press: u16,
+    pub sticks: [Option<crate::input::StickSample>; 4],
 }
 
 impl Default for FrameInput {
@@ -121,7 +125,7 @@ impl Default for FrameInput {
     fn default() -> FrameInput {
         let mut pads = [PadStatus::NONE; 4];
         pads[0] = PadStatus::IDLE;
-        FrameInput { pads, system: false, eject: false, slot: [false; 2], reset: false, key: None, pad_press: 0 }
+        FrameInput { pads, system: false, eject: false, slot: [false; 2], reset: false, key: None, pad_press: 0, gc_press: 0, sticks: [None; 4] }
     }
 }
 
@@ -194,6 +198,8 @@ impl Bs2Main {
                     slot: input.slot,
                     key: input.key,
                     pad_press: input.pad_press,
+                    gc_press: input.gc_press,
+                    sticks: input.sticks,
                 };
                 action = m.update(ma, &self.intro.camera_view(), &p);
                 m.tick_guide();

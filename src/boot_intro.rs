@@ -12,6 +12,7 @@ use alloc::boxed::Box;
 use crate::bs2::{Assets, raster::{Job, Target, Work}, render};
 use crate::bs2::pad::{PAD_ERR_NONE, PAD_TRIGGER_Z, PadStatus};
 use crate::gamepad::Gamepads;
+use crate::gamepad::report::Pad;
 use crate::input::{self, AppAction, KeyCode, Keyboard};
 use crate::clock::Clock;
 use crate::gfx::{Canvas, ResScale};
@@ -352,7 +353,9 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
     // newly pressed since the last logic frame.
     let mut raw_keys: VecDeque<KeyCode> = VecDeque::new();
     let mut raw_pad = 0u32;
+    let mut raw_gc = 0u16;
     let mut gamepads = Gamepads::new();
+    gamepads.strength = input::rumble_strength(binds.rumble);
     let mut clock_at = 0.0;
 
     loop {
@@ -395,10 +398,18 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
         // for each of those frames, their actions fire once.
         let mut gp = [PadStatus::NONE; 4];
         let mut gp_actions = Vec::new();
+        let mut sticks = [None; 4];
         if done_frames < due {
-            for (port, pad, prev) in gamepads.poll(now) {
-                raw_pad |= input::pad_buttons(&pad) & !prev;
-                input::add_pad(&mut gp, &mut gp_actions, &binds.pad, port, &pad, prev);
+            for (k, p) in gamepads.poll(now).iter().enumerate() {
+                let new = input::pad_buttons(&p.pad) & !p.prev;
+                match p.pad {
+                    Pad::Native(_) => raw_gc |= new as u16,
+                    Pad::Mapped(_) => raw_pad |= new,
+                }
+                if k < sticks.len() {
+                    sticks[k] = Some(input::stick_sample(&binds, p));
+                }
+                input::add_pad(&mut gp, &mut gp_actions, &binds, p);
             }
         }
         let mut stepped = false;
@@ -411,7 +422,16 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
                     input::merge(p, g);
                 }
             }
-            let mut input = FrameInput { pads, key: raw_keys.pop_front(), pad_press: core::mem::take(&mut raw_pad), ..FrameInput::default() };
+            let mut input = FrameInput {
+                pads,
+                key: raw_keys.pop_front(),
+                pad_press: core::mem::take(&mut raw_pad),
+                gc_press: core::mem::take(&mut raw_gc),
+                sticks,
+                ..FrameInput::default()
+            };
+            // A pad's A press counts once, on the first frame.
+            sticks = sticks.map(|s| s.map(|s| input::StickSample { a: false, ..s }));
             let mut actions = keys.take_actions();
             actions.append(&mut gp_actions);
             // While the Controls page waits for a key, that key is only
@@ -432,8 +452,14 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
             }
             if let Some(act) = bs2.update(assets, ma, &input, || sys_info(launcher.rows(), &binds, screen)) {
                 if let (Action::SetControls, Some(m)) = (act, &mut bs2.menu) {
+                    let rumble_was = binds.rumble;
                     binds = m.info.controls.clone();
                     keys = Keyboard::new(&binds.keys);
+                    // A new rumble setting: feel it.
+                    gamepads.strength = input::rumble_strength(binds.rumble);
+                    if binds.rumble != rumble_was {
+                        gamepads.pulse_all();
+                    }
                     if let Err(e) = crate::firmware::save_controls(&binds.encode()) {
                         m.notify(e);
                     }

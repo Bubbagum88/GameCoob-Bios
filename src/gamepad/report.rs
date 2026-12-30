@@ -8,6 +8,8 @@
 //!   real GameCube controllers, read as they are, port for port.
 //! - Xbox 360 and Xbox One wired controllers (and the many pads that speak
 //!   their protocols), which are not HID devices.
+//! - The Switch Pro Controller over USB (057e:2009, and the pads that
+//!   copy it), which needs a handshake before it reports.
 //! - Every other HID joystick or gamepad, read through its HID report
 //!   descriptor. A HID device with several joysticks in it (an adapter in
 //!   "PC" mode, one report ID per port) gives one pad per joystick.
@@ -47,15 +49,50 @@ pub mod btn {
     pub const RIGHT: u32 = 1 << 16;
 }
 
-/// One non-GameCube pad. The sticks are on the GameCube's scale (about
-/// +-100 at full tilt, up and right positive) with a small dead zone.
+/// One non-GameCube pad. The sticks are raw, -32768..32767 at the
+/// controller's own idea of full tilt (up and right positive), with no
+/// dead zone: [`crate::input`] calibrates them and puts them on the
+/// GameCube's scale. The triggers are 0 (up) .. 255 (all the way down).
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct GamepadState {
     pub buttons: u32,
-    pub lx: i8,
-    pub ly: i8,
-    pub rx: i8,
-    pub ry: i8,
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+    pub lt: u8,
+    pub rt: u8,
+}
+
+/// Which pad this is, for its stick calibration: the USB vendor and
+/// product, and the pad's number on the device (an adapter's port).
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct DevKey {
+    pub vendor: u16,
+    pub product: u16,
+    pub index: u8,
+}
+
+/// One pad as [`super::Gamepads::poll`] gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Polled {
+    /// The controller (0..3) it plays as.
+    pub port: usize,
+    pub dev: DevKey,
+    pub pad: Pad,
+    /// Its buttons last frame (GameCube bits for a native pad, [`btn`]
+    /// bits for the rest), for presses.
+    pub prev: u32,
+}
+
+/// What to send a pad to rumble or stop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Out {
+    /// These bytes to the interrupt OUT endpoint.
+    Interrupt(Vec<u8>),
+    /// A HID SET_REPORT (output report) on the control pipe, for a device
+    /// without an OUT endpoint; the bytes start with the report ID.
+    SetReport(Vec<u8>),
 }
 
 /// One pad of a device, as last reported.
@@ -85,6 +122,17 @@ pub enum Start {
     Out(&'static [u8]),
     /// Needs its HID report descriptor (then [`Decoder::hid`]).
     ReportDescriptor,
+    /// These packets to the interrupt OUT endpoint in turn, each padded
+    /// to [`Packet::len`] and, where it says so, followed by waiting for
+    /// a reply that starts with [`Packet::reply`].
+    Packets(&'static [Packet]),
+}
+
+/// One packet of a [`Start::Packets`] handshake.
+pub struct Packet {
+    pub data: &'static [u8],
+    pub len: usize,
+    pub reply: &'static [u8],
 }
 
 /// The Wii U adapter's "start polling" command.
@@ -92,11 +140,16 @@ const WIIU_START: &[u8] = &[0x13];
 /// The Xbox One controller's power-on packet.
 const XBOX_ONE_START: &[u8] = &[0x05, 0x20, 0x00, 0x01, 0x00];
 
+/// A rumble strength: 0 off .. 255 full.
+pub type Strength = u8;
+
 /// A device's report reader.
 pub enum Decoder {
     WiiU(WiiU),
     Xbox360(GamepadState),
-    XboxOne(GamepadState),
+    /// The state, and the next packet's sequence number.
+    XboxOne(GamepadState, u8),
+    Switch(Switch),
     Hid(Hid),
 }
 
@@ -106,8 +159,9 @@ impl Decoder {
     pub fn probe(i: &InterfaceInfo) -> Option<(Option<Decoder>, Start)> {
         match (i.vendor, i.product, i.class, i.subclass, i.protocol) {
             (0x057E, 0x0337, ..) => Some((Some(Decoder::WiiU(WiiU::default())), Start::Out(WIIU_START))),
+            (0x057E, 0x2009, 0x03, ..) => Some((Some(Decoder::Switch(Switch::default())), Start::Packets(SWITCH_START))),
             (_, _, 0xFF, 0x5D, 0x01) => Some((Some(Decoder::Xbox360(GamepadState::default())), Start::None)),
-            (_, _, 0xFF, 0x47, 0xD0) => Some((Some(Decoder::XboxOne(GamepadState::default())), Start::Out(XBOX_ONE_START))),
+            (_, _, 0xFF, 0x47, 0xD0) => Some((Some(Decoder::XboxOne(GamepadState::default(), 0)), Start::Out(XBOX_ONE_START))),
             // HID, but not a boot keyboard or mouse: the firmware drives those.
             (_, _, 0x03, 0x01, 1 | 2) => None,
             (_, _, 0x03, ..) => Some((None, Start::ReportDescriptor)),
@@ -115,11 +169,65 @@ impl Decoder {
         }
     }
 
-    /// The reader for a HID interface with report descriptor `desc`, or
+    /// The reader for HID interface `i` with report descriptor `desc`, or
     /// `None` if it holds no joystick or gamepad.
-    pub fn hid(desc: &[u8]) -> Option<Decoder> {
-        let hid = Hid::parse(desc);
+    pub fn hid(desc: &[u8], i: &InterfaceInfo) -> Option<Decoder> {
+        let mut hid = Hid::parse(desc);
+        hid.rumble = match (i.vendor, i.product) {
+            (0x054C, 0x05C4 | 0x09CC) => HidRumble::DualShock4,
+            (0x054C, 0x0CE6 | 0x0DF2) => HidRumble::DualSense,
+            _ => HidRumble::None,
+        };
         (!hid.pads.is_empty()).then_some(Decoder::Hid(hid))
+    }
+
+    /// Whether GameCoob can rumble this device's pads.
+    pub fn can_rumble(&self) -> bool {
+        !matches!(self, Decoder::Hid(Hid { rumble: HidRumble::None, .. }))
+    }
+
+    /// What to send to set pad `pad`'s rumble to `s` (0 stops it), if the
+    /// device can rumble. The Wii U adapter's motors only run with its
+    /// second (power) plug in.
+    pub fn rumble(&mut self, pad: usize, s: Strength) -> Option<Out> {
+        match self {
+            Decoder::WiiU(w) => {
+                w.rumble[pad & 3] = s > 0;
+                let mut v = alloc::vec![0x11];
+                v.extend(w.rumble.map(u8::from));
+                Some(Out::Interrupt(v))
+            }
+            Decoder::Xbox360(_) => Some(Out::Interrupt(alloc::vec![0x00, 0x08, 0x00, s, s, 0x00, 0x00, 0x00])),
+            Decoder::XboxOne(_, seq) => {
+                *seq = seq.wrapping_add(1);
+                let m = s / 2;
+                Some(Out::Interrupt(alloc::vec![0x09, 0x00, *seq, 0x09, 0x00, 0x0F, 0x00, 0x00, m, m, 0xFF, 0x00, 0xFF]))
+            }
+            Decoder::Switch(sw) => Some(Out::Interrupt(sw.rumble(s))),
+            Decoder::Hid(h) => {
+                let mut v = match h.rumble {
+                    HidRumble::None => return None,
+                    // Report 5: effects (rumble only), 2 bytes, then the
+                    // right (weak) and left (strong) motors.
+                    HidRumble::DualShock4 => {
+                        let mut v = alloc::vec![0u8; 32];
+                        v[..6].copy_from_slice(&[0x05, 0x01, 0x00, 0x00, s, s]);
+                        v
+                    }
+                    // Report 2: rumble emulation, no audio haptics, then
+                    // the right and left motors.
+                    HidRumble::DualSense => {
+                        let mut v = alloc::vec![0u8; 48];
+                        v[..5].copy_from_slice(&[0x02, 0x03, 0x00, s, s]);
+                        v
+                    }
+                };
+                if !h.ids {
+                    v.remove(0);
+                }
+                Some(Out::Interrupt(v))
+            }
+        }
     }
 
     /// Whether the pads keep their port: an adapter's port 2 is controller 2.
@@ -132,7 +240,8 @@ impl Decoder {
         match self {
             Decoder::WiiU(w) => w.feed(r),
             Decoder::Xbox360(s) => xbox360(s, r),
-            Decoder::XboxOne(s) => xbox_one(s, r),
+            Decoder::XboxOne(s, _) => xbox_one(s, r),
+            Decoder::Switch(s) => s.feed(r),
             Decoder::Hid(h) => h.feed(r),
         }
     }
@@ -141,7 +250,8 @@ impl Decoder {
     pub fn pads(&self) -> Vec<Option<Pad>> {
         match self {
             Decoder::WiiU(w) => w.ports.iter().map(|p| p.map(|p| Pad::Native(p.status))).collect(),
-            Decoder::Xbox360(s) | Decoder::XboxOne(s) => alloc::vec![Some(Pad::Mapped(*s))],
+            Decoder::Xbox360(s) | Decoder::XboxOne(s, _) => alloc::vec![Some(Pad::Mapped(*s))],
+            Decoder::Switch(s) => alloc::vec![Some(Pad::Mapped(s.state))],
             Decoder::Hid(h) => h.pads.iter().map(|p| Some(Pad::Mapped(p.state))).collect(),
         }
     }
@@ -160,15 +270,9 @@ pub fn hold_presses(pads: &mut Vec<Option<Pad>>, now: Vec<Option<Pad>>) {
     }
 }
 
-/// A stick axis from -128..127 to the GameCube's scale.
-fn stick(v: i32) -> i8 {
-    let v = v.clamp(-128, 127);
-    if v.abs() < 16 { 0 } else { (v * 100 / 128) as i8 }
-}
-
-/// A signed 16-bit axis to the GameCube's scale.
-fn stick16(v: i16) -> i8 {
-    stick(v as i32 >> 8)
+/// An axis from -128..127 to the raw stick scale.
+fn stick(v: i32) -> i16 {
+    (v.clamp(-128, 127) * 256) as i16
 }
 
 fn bits(byte: u8, map: &[(u8, u32)]) -> u32 {
@@ -190,6 +294,8 @@ pub struct WiiUPort {
 #[derive(Default)]
 pub struct WiiU {
     pub ports: [Option<WiiUPort>; 4],
+    /// Each port's motor.
+    rumble: [bool; 4],
 }
 
 impl WiiU {
@@ -256,7 +362,7 @@ fn xbox360(s: &mut GamepadState, r: &[u8]) {
         b |= btn::R2;
     }
     let i16at = |n: usize| i16::from_le_bytes([r[n], r[n + 1]]);
-    *s = GamepadState { buttons: b, lx: stick16(i16at(6)), ly: stick16(i16at(8)), rx: stick16(i16at(10)), ry: stick16(i16at(12)) };
+    *s = GamepadState { buttons: b, lx: i16at(6), ly: i16at(8), rx: i16at(10), ry: i16at(12), lt: r[4], rt: r[5] };
 }
 
 /// An Xbox One report: 0x20 (input; buttons x2, two 10-bit triggers, four
@@ -278,12 +384,104 @@ fn xbox_one(s: &mut GamepadState, r: &[u8]) {
             if u16at(8) > 512 {
                 b |= btn::R2;
             }
-            *s = GamepadState { buttons: b | guide, lx: stick16(i16at(10)), ly: stick16(i16at(12)), rx: stick16(i16at(14)), ry: stick16(i16at(16)) };
+            let trig = |n: usize| (u16at(n).min(1023) >> 2) as u8;
+            *s = GamepadState {
+                buttons: b | guide,
+                lx: i16at(10),
+                ly: i16at(12),
+                rx: i16at(14),
+                ry: i16at(16),
+                lt: trig(6),
+                rt: trig(8),
+            };
         }
         Some(0x07) if r.len() >= 5 => {
             s.buttons = (s.buttons & !btn::GUIDE) | if r[4] & 1 != 0 { btn::GUIDE } else { 0 };
         }
         _ => {}
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Switch Pro Controller
+
+/// Rumble data that stops the motors (both sides).
+const SWITCH_NEUTRAL: [u8; 8] = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40];
+
+/// Over USB the controller wants a handshake, a speed change and a second
+/// handshake (each answered with 0x81 and the command), then "USB only"
+/// (no answer). Then subcommands: vibration on, full reports (0x30),
+/// player 1's light; and "USB only" again, which starts the reports.
+/// Subcommands answer with report 0x21.
+pub const SWITCH_START: &[Packet] = &[
+    Packet { data: &[0x80, 0x02], len: 64, reply: &[0x81, 0x02] },
+    Packet { data: &[0x80, 0x03], len: 64, reply: &[0x81, 0x03] },
+    Packet { data: &[0x80, 0x02], len: 64, reply: &[0x81, 0x02] },
+    Packet { data: &[0x80, 0x04], len: 64, reply: &[] },
+    Packet { data: &[0x01, 0x00, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x48, 0x01], len: 64, reply: &[0x21] },
+    Packet { data: &[0x01, 0x01, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x03, 0x30], len: 64, reply: &[0x21] },
+    Packet { data: &[0x01, 0x02, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x30, 0x01], len: 64, reply: &[0x21] },
+    Packet { data: &[0x80, 0x04], len: 64, reply: &[] },
+];
+
+/// The stick's middle and reach in its 12-bit units, used until the stick
+/// is calibrated on the Controls page (GameCoob does not read the
+/// controller's own calibration from its flash).
+const SWITCH_CENTRE: i32 = 2048;
+const SWITCH_REACH: i32 = 1450;
+
+#[derive(Default)]
+pub struct Switch {
+    pub state: GamepadState,
+    /// The output packet counter (0..15).
+    seq: u8,
+}
+
+impl Switch {
+    /// Report 0x30 (full state) or 0x21 (a subcommand's answer, which
+    /// starts the same way): counter, battery, three button bytes (right,
+    /// middle, left), then the two sticks as 12-bit x / y pairs.
+    fn feed(&mut self, r: &[u8]) {
+        if r.len() < 12 || !matches!(r[0], 0x30 | 0x31 | 0x21) {
+            return;
+        }
+        let b = bits(r[3], &[(0, btn::WEST), (1, btn::NORTH), (2, btn::SOUTH), (3, btn::EAST), (6, btn::R1), (7, btn::R2)])
+            | bits(r[4], &[(0, btn::SELECT), (1, btn::START), (2, btn::R3), (3, btn::L3), (4, btn::GUIDE)])
+            | bits(r[5], &[(0, btn::DOWN), (1, btn::UP), (2, btn::RIGHT), (3, btn::LEFT), (6, btn::L1), (7, btn::L2)]);
+        let stick = |p: &[u8]| {
+            let x = p[0] as i32 | (p[1] as i32 & 0xF) << 8;
+            let y = (p[1] as i32) >> 4 | (p[2] as i32) << 4;
+            let f = |v: i32| ((v - SWITCH_CENTRE) * 32767 / SWITCH_REACH).clamp(-32768, 32767) as i16;
+            (f(x), f(y))
+        };
+        let (lx, ly) = stick(&r[6..9]);
+        let (rx, ry) = stick(&r[9..12]);
+        let trig = |on: bool| if on { 255 } else { 0 };
+        self.state = GamepadState { buttons: b, lx, ly, rx, ry, lt: trig(b & btn::L2 != 0), rt: trig(b & btn::R2 != 0) };
+    }
+
+    /// Output report 0x10: the counter, then rumble data for the left and
+    /// right motors (high band 0x0074 / low band 0x3D, as SDL uses; the
+    /// amplitude bytes from the controller's table).
+    fn rumble(&mut self, s: Strength) -> Vec<u8> {
+        let mut v = alloc::vec![0u8; 64];
+        v[0] = 0x10;
+        v[1] = self.seq;
+        self.seq = (self.seq + 1) & 0xF;
+        let data = if s == 0 {
+            SWITCH_NEUTRAL
+        } else {
+            // Amplitude 0..1 as the table's even steps (0xC8 = 1.0) and
+            // the low band's matching value.
+            let step = (s as u32 * 100 / 255) as u8;
+            let hfa = step * 2;
+            let lfa: u16 = 0x40 + (step as u16 / 2) | if step & 1 != 0 { 0x8000 } else { 0 };
+            let one = [0x74, hfa, 0x3D | ((lfa >> 8) as u8 & 0x80), lfa as u8];
+            [one[0], one[1], one[2], one[3], one[0], one[1], one[2], one[3]]
+        };
+        v[2..10].copy_from_slice(&data);
+        v
     }
 }
 
@@ -420,10 +618,12 @@ impl HidPad {
         if rt.is_some_and(|v| v > 0) {
             s.buttons |= btn::R2;
         }
+        let trig = |v: Option<i32>| v.map_or(0, |v| (v + 128).clamp(0, 255) as u8);
+        (s.lt, s.rt) = (trig(lt), trig(rt));
         s.lx = stick(lx);
-        s.ly = stick(-ly - 1);
+        s.ly = stick(-ly);
         s.rx = stick(rx.unwrap_or(0));
-        s.ry = stick(-ry.unwrap_or(-1) - 1);
+        s.ry = stick(-ry.unwrap_or(0));
         self.state = s;
     }
 }
@@ -452,6 +652,17 @@ pub struct Hid {
     /// Reports start with a report ID byte.
     pub ids: bool,
     pub pads: Vec<HidPad>,
+    /// How to rumble it, if GameCoob knows.
+    pub rumble: HidRumble,
+}
+
+/// The HID pads GameCoob knows how to rumble.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HidRumble {
+    #[default]
+    None,
+    DualShock4,
+    DualSense,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -605,6 +816,9 @@ impl Hid {
 mod tests {
     use super::*;
 
+    /// A HID device GameCoob has no special case for.
+    const PLAIN: InterfaceInfo = InterfaceInfo { vendor: 0x1234, product: 0x5678, class: 3, subclass: 0, protocol: 0 };
+
     /// A DualShock 4's report descriptor, cut to its input report 1.
     const DS4: &[u8] = &[
         0x05, 0x01, 0x09, 0x05, 0xA1, 0x01, 0x85, 0x01, // gamepad, report 1
@@ -625,7 +839,7 @@ mod tests {
 
     #[test]
     fn ds4_layout() {
-        let Some(Decoder::Hid(h)) = Decoder::hid(DS4) else { panic!() };
+        let Some(Decoder::Hid(h)) = Decoder::hid(DS4, &PLAIN) else { panic!() };
         assert!(h.ids);
         assert_eq!(h.pads.len(), 1);
         let us: Vec<_> = h.pads[0].fields.iter().map(|f| (f.page, f.usage, f.bit, f.size)).collect();
@@ -636,7 +850,7 @@ mod tests {
 
     #[test]
     fn ds4_input() {
-        let mut d = Decoder::hid(DS4).unwrap();
+        let mut d = Decoder::hid(DS4, &PLAIN).unwrap();
         // Centred, hat released (8), nothing pressed.
         d.feed(&ds4_report(0x80, 0x80, 8, 0, 0));
         assert_eq!(d.pads(), alloc::vec![Some(Pad::Mapped(GamepadState::default()))]);
@@ -645,12 +859,12 @@ mod tests {
         d.feed(&ds4_report(0x00, 0x00, 2, 1 << 1 | 1 << 9, 0xC0));
         let Some(Pad::Mapped(s)) = d.pads()[0] else { panic!() };
         assert_eq!(s.buttons, btn::RIGHT | btn::SOUTH | btn::START | btn::L2);
-        assert_eq!((s.lx, s.ly), (-100, 99));
+        assert_eq!((s.lx, s.ly, s.lt), (-32768, 32512, 192));
         // Hat up-left, square (button 1).
         d.feed(&ds4_report(0xFF, 0xFF, 7, 1, 0));
         let Some(Pad::Mapped(s)) = d.pads()[0] else { panic!() };
         assert_eq!(s.buttons, btn::UP | btn::LEFT | btn::WEST);
-        assert_eq!((s.lx, s.ly), (99, -100));
+        assert_eq!((s.lx, s.ly), (32512, -32512));
         // Another report ID changes nothing.
         d.feed(&[0x05, 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0]);
         let Some(Pad::Mapped(s2)) = d.pads()[0] else { panic!() };
@@ -671,11 +885,11 @@ mod tests {
             ]
         };
         let desc: Vec<u8> = [one(1), one(2)].concat();
-        let mut d = Decoder::hid(&desc).unwrap();
+        let mut d = Decoder::hid(&desc, &PLAIN).unwrap();
         d.feed(&[2, 0b0000_0010, 0x81, 0x00]);
         let pads = d.pads();
         assert_eq!(pads[0], Some(Pad::Mapped(GamepadState::default())));
-        assert_eq!(pads[1], Some(Pad::Mapped(GamepadState { buttons: btn::SOUTH, lx: -100, ly: 0, rx: 0, ry: 0 })));
+        assert_eq!(pads[1], Some(Pad::Mapped(GamepadState { buttons: btn::SOUTH, lx: -32768, ly: 256, ..GamepadState::default() })));
     }
 
     #[test]
@@ -691,7 +905,7 @@ mod tests {
     #[test]
     fn keyboards_are_not_pads() {
         let kbd = [0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0xC0];
-        assert!(Decoder::hid(&kbd).is_none());
+        assert!(Decoder::hid(&kbd, &PLAIN).is_none());
         let boot_kbd = InterfaceInfo { vendor: 1, product: 2, class: 3, subclass: 1, protocol: 1 };
         assert!(Decoder::probe(&boot_kbd).is_none());
     }
@@ -736,7 +950,13 @@ mod tests {
         d.feed(&r);
         assert_eq!(
             d.pads(),
-            alloc::vec![Some(Pad::Mapped(GamepadState { buttons: btn::START | btn::UP | btn::SOUTH | btn::GUIDE | btn::R2, lx: -100, ly: 99, rx: 0, ry: 0 }))]
+            alloc::vec![Some(Pad::Mapped(GamepadState {
+                buttons: btn::START | btn::UP | btn::SOUTH | btn::GUIDE | btn::R2,
+                lx: -32768,
+                ly: 32767,
+                rt: 0xFF,
+                ..GamepadState::default()
+            }))]
         );
     }
 
@@ -753,5 +973,54 @@ mod tests {
         d.feed(&[0x07, 0x30, 0x01, 0x02, 0x01, 0x5B]);
         let Some(Pad::Mapped(s)) = d.pads()[0] else { panic!() };
         assert_eq!(s.buttons, btn::EAST | btn::L1 | btn::L2 | btn::GUIDE);
+    }
+
+    #[test]
+    fn switch_pro() {
+        let info = InterfaceInfo { vendor: 0x057E, product: 0x2009, class: 3, subclass: 0, protocol: 0 };
+        let Some((Some(mut d), Start::Packets(p))) = Decoder::probe(&info) else { panic!() };
+        assert_eq!(p[0].data, &[0x80, 0x02]);
+        assert!(d.can_rumble());
+        let mut r = [0u8; 64];
+        r[0] = 0x30;
+        r[3] = 0x04 | 0x80; // B (bottom), ZR
+        r[4] = 0x02 | 0x10; // +, Home
+        r[5] = 0x02; // up
+        // Left stick centred; right stick full right and down.
+        let put = |r: &mut [u8], x: u16, y: u16| {
+            r[0] = x as u8;
+            r[1] = (x >> 8) as u8 & 0xF | (y << 4) as u8;
+            r[2] = (y >> 4) as u8;
+        };
+        put(&mut r[6..9], 2048, 2048);
+        put(&mut r[9..12], 2048 + 1450, 2048 - 1450);
+        d.feed(&r);
+        let Some(Pad::Mapped(s)) = d.pads()[0] else { panic!() };
+        assert_eq!(s.buttons, btn::SOUTH | btn::R2 | btn::START | btn::GUIDE | btn::UP);
+        assert_eq!((s.lx, s.ly, s.rx, s.ry, s.rt), (0, 0, 32767, -32767, 255));
+        // Rumble: report 0x10, counting packets; strength 0 is neutral.
+        let Some(Out::Interrupt(on)) = d.rumble(0, 255) else { panic!() };
+        assert_eq!((on.len(), on[0], on[1]), (64, 0x10, 0));
+        assert_eq!(&on[2..6], &[0x74, 0xC8, 0x3D, 0x72]);
+        let Some(Out::Interrupt(off)) = d.rumble(0, 0) else { panic!() };
+        assert_eq!((off[1], &off[2..10]), (1, &SWITCH_NEUTRAL[..]));
+    }
+
+    #[test]
+    fn rumble_packets() {
+        let wiiu = InterfaceInfo { vendor: 0x057E, product: 0x0337, class: 3, subclass: 0, protocol: 0 };
+        let Some((Some(mut d), _)) = Decoder::probe(&wiiu) else { panic!() };
+        assert_eq!(d.rumble(2, 200), Some(Out::Interrupt(alloc::vec![0x11, 0, 0, 1, 0])));
+        assert_eq!(d.rumble(0, 50), Some(Out::Interrupt(alloc::vec![0x11, 1, 0, 1, 0])));
+        let x360 = InterfaceInfo { vendor: 0x045E, product: 0x028E, class: 0xFF, subclass: 0x5D, protocol: 1 };
+        let Some((Some(mut d), _)) = Decoder::probe(&x360) else { panic!() };
+        assert_eq!(d.rumble(0, 0x80), Some(Out::Interrupt(alloc::vec![0, 8, 0, 0x80, 0x80, 0, 0, 0])));
+        // A DualShock 4 rumbles through report 5; an unknown HID pad can't.
+        let ds4 = InterfaceInfo { vendor: 0x054C, product: 0x09CC, class: 3, subclass: 0, protocol: 0 };
+        let mut d = Decoder::hid(DS4, &ds4).unwrap();
+        let Some(Out::Interrupt(v)) = d.rumble(0, 0xFF) else { panic!() };
+        assert_eq!((v.len(), &v[..6]), (32, &[0x05, 0x01, 0, 0, 0xFF, 0xFF][..]));
+        let mut d = Decoder::hid(DS4, &PLAIN).unwrap();
+        assert!(!d.can_rumble() && d.rumble(0, 0xFF).is_none());
     }
 }
