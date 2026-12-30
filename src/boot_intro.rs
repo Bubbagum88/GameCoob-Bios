@@ -572,7 +572,7 @@ pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mu
         let d0 = clock.now();
         bs2.render(&mut target, assets, ma, &par);
         let d1 = clock.now();
-        cv.blit_frame(&target.color, target.w, target.h, &|w| {
+        cv.blit_frame(&target, &|w| {
             run(w);
         });
         let d2 = clock.now();
