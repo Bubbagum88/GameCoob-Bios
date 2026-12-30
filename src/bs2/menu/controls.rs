@@ -14,10 +14,10 @@
 //! calibration for the pad that confirms it, and a row that puts
 //! everything back to the defaults.
 
-use super::subcube::word_label;
+use super::page_fx::row_in;
 use super::{fit, with_a, MenuAssets, Pad, SHADOW, WHITE};
 use super::super::sound::{self, se};
-use super::super::ui::{cp1252, Ui};
+use super::super::ui::{cp1252, Rgba, Ui};
 use crate::bs2::pad::{PAD_BUTTON_A, PAD_BUTTON_B};
 use crate::gamepad::report::DevKey;
 use crate::input::{
@@ -299,17 +299,16 @@ impl Controls {
     }
 
     /// The page over the backdrop (584 x 448 units), at alpha `a`.
-    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, b: &Bindings, a: f32) {
-        let (white, shadow) = (with_a(WHITE, a), with_a(SHADOW, a));
+    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, b: &Bindings, age: i32, a: f32) {
+        let white = with_a(WHITE, a);
         let dim = with_a([0.75, 0.8, 0.9, 1.0], a);
         let gold = with_a([1.0, 0.93, 0.6, 1.0], a);
-        word_label(ui, ma, 292.0, 62.0, 1.0, "Controls", white);
         const SIZE: f32 = 18.0;
         const COLS: [f32; 4] = [64.0, 206.0, 336.0, 450.0];
         const WIDTHS: [f32; 4] = [138.0, 126.0, 110.0, 96.0];
-        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c| {
+        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba| {
             let s = fit(&ma.font, &cp1252(s), w, SIZE);
-            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, shadow, 2);
+            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, with_a(SHADOW, c[3]), 2);
             ui.label(&ma.font, x, y, SIZE, &s, c, 2);
         };
         let y0 = 104.0;
@@ -353,10 +352,14 @@ impl Controls {
         let step = 26.0;
         for (vis, row) in (self.top..rows().min(self.top + VISIBLE)).enumerate() {
             let y = y0 + 32.0 + vis as f32 * step;
+            // each row slides in after the one above, as the page opens
+            let (dx, k) = row_in(age, vis);
+            let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba| text(ui, x + dx, y, w, s, with_a(c, c[3] * k));
+            let (white, gold, dim) = (with_a(white, a * k), with_a(gold, a * k), with_a(dim, a * k));
             let on = row == self.sel;
             let c = if on { gold } else { white };
             if on {
-                ui.label(&ma.font, COLS[0] - 18.0, y, SIZE, b">", c, 2);
+                ui.label(&ma.font, COLS[0] - 18.0 + dx, y, SIZE, b">", c, 2);
             }
             let setting = |ui: &mut Ui<'a, '_>, name: &str, value: String| {
                 text(ui, COLS[0], y, WIDTHS[0], name, c);
