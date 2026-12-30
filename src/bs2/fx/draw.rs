@@ -18,22 +18,38 @@ impl Fx {
     /// `alpha` the submenu's fx fader.
     pub fn draw<'a>(&self, gx: &mut Gx<'a>, data: &'a super::FxData, view: &View, alpha: u8) {
         let n = (self.count as usize).min(super::FX_MAX);
-        let s10 = |c: super::Rgba| [c[0] as i16, c[1] as i16, c[2] as i16, 0xFF];
-        for i in 0..n {
-            let a = (self.light[i][3] as u32 * (alpha as u32 * self.alpha[i] as u32) / 65025) as u8;
-            if a <= 10 {
-                continue;
-            }
-            // Fx_Update (0x81333250)
-            let c = &self.cube[i];
-            let m = mtx::rot_trans(c.rot[0] as i32, c.rot[1] as i32, c.rot[2] as i32, c.pos);
-            let mut inst = Instance::new(&data.model.model);
-            gmr::set_model_mtx(&mut inst, &m, c.scale);
-            gmr::set_view_mtx(&mut inst, &view.view);
-            gmr::calc_joints(&data.model.model, &mut inst);
-            inst.alpha = a;
-            inst.tev_color = alloc::vec![(0, 0, s10(self.light[i])), (0, 1, s10(self.dark[i]))];
-            gmr::draw_packet(gx, &data.model, &mut inst, 1);
+        draw_cubes(gx, data, view, &self.cube[..n], &self.alpha[..n], &self.light[..n], &self.dark[..n], alpha);
+    }
+}
+
+/// Draw mosaic cubes with per-cube alpha and light/dark colours, as
+/// Fx_Draw does (GameCoob's pages use it for their own mosaic too).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cubes<'a>(
+    gx: &mut Gx<'a>,
+    data: &'a super::FxData,
+    view: &View,
+    cubes: &[super::FxCube],
+    alpha: &[u8],
+    light: &[super::Rgba],
+    dark: &[super::Rgba],
+    fade: u8,
+) {
+    let s10 = |c: super::Rgba| [c[0] as i16, c[1] as i16, c[2] as i16, 0xFF];
+    for i in 0..cubes.len() {
+        let a = (light[i][3] as u32 * (fade as u32 * alpha[i] as u32) / 65025) as u8;
+        if a <= 10 {
+            continue;
         }
+        // Fx_Update (0x81333250)
+        let c = &cubes[i];
+        let m = mtx::rot_trans(c.rot[0] as i32, c.rot[1] as i32, c.rot[2] as i32, c.pos);
+        let mut inst = Instance::new(&data.model.model);
+        gmr::set_model_mtx(&mut inst, &m, c.scale);
+        gmr::set_view_mtx(&mut inst, &view.view);
+        gmr::calc_joints(&data.model.model, &mut inst);
+        inst.alpha = a;
+        inst.tev_color = alloc::vec![(0, 0, s10(light[i])), (0, 1, s10(dark[i]))];
+        gmr::draw_packet(gx, &data.model, &mut inst, 1);
     }
 }

@@ -38,6 +38,7 @@ mod system;
 mod fwsetup;
 mod label_font;
 mod subcube;
+mod page_fx;
 
 pub use subcube::Level;
 
@@ -513,6 +514,9 @@ pub struct Menu {
     sys: system::System,
     /// GameCoob's Card Files explorer and the drives it browses.
     pub explorer: explorer::Explorer,
+    /// GameCoob: the open page's mosaic title.
+    page_fx: page_fx::PageFx,
+    page_fx_on: bool,
     pub vols: Box<dyn volumes::Volumes>,
     /// The firmware's setup forms and values (the Firmware page).
     pub fw: Box<dyn crate::hii::Firmware>,
@@ -595,6 +599,8 @@ impl Menu {
             card,
             sys: system::System::new(info.fw_ui),
             explorer: explorer::Explorer::new(),
+            page_fx: page_fx::PageFx::new(),
+            page_fx_on: false,
             vols,
             fw,
             fwsetup: fwsetup::FwSetup::new(),
@@ -1689,12 +1695,14 @@ impl Menu {
             return;
         }
         draw_backdrop(ui, ma, &self.w, b);
+        self.page_fx.draw(ui.gx, &ma.fx, ui.view, (b * 255.0) as u8);
+        let age = self.page_fx.age();
         if self.page == Page::Files {
             // Card Files draws itself over everything.
             return;
         }
         if self.page == Page::Firmware {
-            self.fwsetup.draw(ui, ma, t);
+            self.fwsetup.draw(ui, ma, age, t);
             self.draw_message(ui, ma, t);
             return;
         }
@@ -1704,17 +1712,17 @@ impl Menu {
             return;
         }
         if self.page == Page::Drives {
-            self.drives.draw(ui, ma, t);
+            self.drives.draw(ui, ma, age, t);
             self.draw_message(ui, ma, t);
             return;
         }
         if self.page == Page::Apps {
-            self.apps.draw(ui, ma, t);
+            self.apps.draw(ui, ma, age, t);
             self.draw_message(ui, ma, t);
             return;
         }
         if self.page == Page::BootNow {
-            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, self.info.auto_boot, t);
+            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, self.info.auto_boot, age, t);
             self.draw_message(ui, ma, t);
             return;
         }
@@ -1816,6 +1824,23 @@ impl Menu {
             }
             _ => {}
         }
+        // GameCoob: a page's mosaic title flies in once the page fades
+        // in, and back out when it closes.
+        let titled = matches!(self.page, Page::BootNow | Page::Apps | Page::Drives | Page::Firmware);
+        let open = self.state == St::Page && titled && self.page_fade[0].alpha() > 0;
+        if open && !self.page_fx_on {
+            let tint = match self.level {
+                Level::Game => page_fx::Tint::Game,
+                Level::Memory => page_fx::Tint::Memory,
+                _ => page_fx::Tint::Settings,
+            };
+            self.page_fx.start(&self.page.title().to_uppercase(), tint);
+            self.page_fx_on = true;
+        } else if !open && self.page_fx_on {
+            self.page_fx.leave();
+            self.page_fx_on = false;
+        }
+        self.page_fx.update();
     }
 
     /// CardIcon_IsSettled: the card browser waits for this before it

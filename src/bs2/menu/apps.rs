@@ -7,11 +7,11 @@
 //! `\EFI`. GameCoob itself is left out. A starts the app; when it exits
 //! (the Shell's `exit`, a tester finishing), the menu comes back.
 
-use super::subcube::word_label;
+use super::page_fx::row_in;
 use super::volumes::{join, Volume, Volumes};
 use super::{fit, with_a, MenuAssets, Pad, SHADOW, WHITE};
 use super::super::sound::{self, se};
-use super::super::ui::{cp1252, Ui};
+use super::super::ui::{cp1252, Rgba, Ui};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -177,15 +177,14 @@ impl AppsPage {
         Upd::Stay
     }
 
-    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, a: f32) {
-        let (white, shadow) = (with_a(WHITE, a), with_a(SHADOW, a));
+    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, age: i32, a: f32) {
+        let white = with_a(WHITE, a);
         let dim = with_a([0.75, 0.8, 0.9, 1.0], a);
         let gold = with_a([1.0, 0.93, 0.6, 1.0], a);
-        word_label(ui, ma, 292.0, 62.0, 1.0, "Apps", white);
         const SIZE: f32 = 18.0;
-        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c, align| {
+        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba, align| {
             let s = fit(&ma.font, &cp1252(s), w, SIZE);
-            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, shadow, align);
+            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, with_a(SHADOW, c[3]), align);
             ui.label(&ma.font, x, y, SIZE, &s, c, align);
         };
         const X: f32 = 78.0;
@@ -202,6 +201,8 @@ impl AppsPage {
         for (vis, i) in (self.top..self.apps.len().min(self.top + VISIBLE)).enumerate() {
             let app = &self.apps[i];
             let y = y0 + 32.0 + vis as f32 * step;
+            let (dx, k) = row_in(age, vis);
+            let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba, align| text(ui, x + dx, y, w, s, with_a(c, c[3] * k), align);
             let on = i == self.sel;
             let c = if on { gold } else { white };
             if on {

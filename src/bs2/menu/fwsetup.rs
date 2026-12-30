@@ -15,7 +15,7 @@
 //! - Writes go through the config routing protocol to the owning driver,
 //!   the path the firmware's own setup screen uses.
 
-use super::subcube::word_label;
+use super::page_fx::row_in;
 use super::volumes::{Volumes, join};
 use super::{MenuAssets, Pad, SHADOW, WHITE, with_a};
 use super::super::sound::{self, se};
@@ -585,23 +585,25 @@ impl FwSetup {
     }
 
     /// The page over the backdrop (584 x 448 layout units).
-    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, a: f32) {
-        let (white, shadow) = (with_a(WHITE, a), with_a(SHADOW, a));
-        let gold = with_a([1.0, 0.93, 0.6, 1.0], a);
+    /// `age` is frames since the page opened (its rows slide in).
+    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, age: i32, a: f32) {
+        let gold0 = with_a([1.0, 0.93, 0.6, 1.0], a);
         let dim = with_a([0.62, 0.66, 0.74, 1.0], a);
-        let title = self.title();
-        if ma.label(&title).is_some() {
-            word_label(ui, ma, 292.0, 62.0, 1.0, &title, white);
-        } else {
-            let t = cp1252(&clip(&title, 30));
-            ui.label(&ma.font, 294.0, 50.0, 30.0, &t, shadow, 0);
-            ui.label(&ma.font, 292.0, 48.0, 30.0, &t, white, 0);
+        // The mosaic says FIRMWARE; a form's own title sits under it.
+        if self.stack.len() > 1 {
+            let t = cp1252(&clip(&self.title(), 44));
+            ui.label(&ma.font, 293.0, 79.0, 18.0, &t, with_a(SHADOW, a), 0);
+            ui.label(&ma.font, 292.0, 78.0, 18.0, &t, with_a([0.75, 0.85, 1.0, 1.0], a), 0);
         }
         let rows = self.rows();
         let l = self.stack.last().unwrap();
         let size = 18.0;
         let (x0, x1) = (78.0, 516.0);
         for (k, r) in rows.iter().enumerate().skip(l.top).take(ROWS) {
+            let (dx, ka) = row_in(age, k - l.top);
+            let a = a * ka;
+            let (white, shadow, gold, dim) = (with_a(WHITE, a), with_a(SHADOW, a), with_a(gold0, a), with_a(dim, a));
+            let (x0, x1) = (x0 + dx, x1 + dx);
             let y = 104.0 + (k - l.top) as f32 * 26.0;
             let on = k == l.sel && r.selectable();
             let locked = matches!(r.act, Act::Locked(_));
@@ -632,7 +634,7 @@ impl FwSetup {
         }
         // more above / below
         if l.top > 0 {
-            ui.label(&ma.font, 292.0, 86.0, 14.0, b"...", dim, 0);
+            ui.label(&ma.font, 516.0, 86.0, 14.0, b"...", dim, 1);
         }
         if l.top + ROWS < rows.len() {
             ui.label(&ma.font, 292.0, 104.0 + ROWS as f32 * 26.0 - 6.0, 14.0, b"...", dim, 0);

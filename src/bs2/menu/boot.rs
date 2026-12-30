@@ -21,10 +21,10 @@
 //! always has something to boot. Every change is written straight away;
 //! the caller then reads the list back from the firmware.
 
-use super::subcube::word_label;
+use super::page_fx::row_in;
 use super::{fit, with_a, BootRow, MenuAssets, Pad, SHADOW, WHITE};
 use super::super::sound::{self, se};
-use super::super::ui::{cp1252, Ui};
+use super::super::ui::{cp1252, Rgba, Ui};
 use alloc::format;
 use alloc::string::String;
 
@@ -250,16 +250,15 @@ impl BootPage {
         Upd::Boot(row.num)
     }
 
-    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, rows: &[BootRow], current: Option<u16>, auto: u8, a: f32) {
-        let (white, shadow) = (with_a(WHITE, a), with_a(SHADOW, a));
+    pub fn draw<'a>(&self, ui: &mut Ui<'a, '_>, ma: &'a MenuAssets, rows: &[BootRow], current: Option<u16>, auto: u8, age: i32, a: f32) {
+        let white = with_a(WHITE, a);
         let dim = with_a([0.75, 0.8, 0.9, 1.0], a);
         let off = with_a([0.55, 0.58, 0.65, 1.0], a);
         let gold = with_a([1.0, 0.93, 0.6, 1.0], a);
-        word_label(ui, ma, 292.0, 62.0, 1.0, "Boot", white);
         const SIZE: f32 = 18.0;
-        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c, align| {
+        let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba, align| {
             let s = fit(&ma.font, &cp1252(s), w, SIZE);
-            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, shadow, align);
+            ui.label(&ma.font, x + 2.0, y + 2.0, SIZE, &s, with_a(SHADOW, c[3]), align);
             ui.label(&ma.font, x, y, SIZE, &s, c, align);
         };
         const X: f32 = 78.0;
@@ -271,6 +270,9 @@ impl BootPage {
         let name_w = if ops_open { 250.0 } else { 290.0 };
         for (vis, i) in (self.top..(rows.len() + 1).min(self.top + VISIBLE)).enumerate() {
             let y = y0 + 32.0 + vis as f32 * step;
+            // each row slides in after the one above, as the page opens
+            let (dx, k) = row_in(age, vis);
+            let text = |ui: &mut Ui<'a, '_>, x: f32, y: f32, w: f32, s: &str, c: Rgba, align| text(ui, x + dx, y, w, s, with_a(c, c[3] * k), align);
             let Some(r) = rows.get(i) else {
                 // the Auto boot row, after a gap
                 let on = i == self.sel;
