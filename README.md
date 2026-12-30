@@ -216,11 +216,23 @@ reset switch and F3 shows frame timings. Held arrows repeat at the IPL's own rat
 
 These are the defaults. **Settings > Controls** remaps them: pick a GameCube button
 or one of the app's keys (System Menu, Disc Tray, Slot A/B Card, Reset, Skip Intro,
-Frame Times), press A, then press the new key or gamepad button within 5 seconds.
-A key changes the keyboard column, a gamepad button the controller column; the new
-one leaves whatever it did before (only Skip Intro can share a key with a button).
+Frame Times), press A, then press the new key or button within 5 seconds.
+A key changes the Keyboard column, a USB pad's button the Pad column and a GameCube
+controller's button (on an adapter) the GC Pad column; the new one leaves whatever
+it did before (only Skip Intro can share a key with a button). Below the buttons:
+
+- **Dead Zone** (left / right, 0-40%, default 12%): how far a stick must tilt
+  before it counts; the rest of its travel still reaches full tilt.
+- **Rumble** (Off / Weak / Strong, default Weak): a pad buzzes briefly when it is
+  plugged in (or a GameCube controller into an adapter), and when this changes.
+  Pads that rumble: GameCube controllers on a Wii U adapter (with its power plug
+  in), Xbox 360 / One, Switch Pro, DualShock 4 and DualSense.
+- **Calibrate**: let go of the sticks and press A on the pad, then roll both
+  sticks around their edges and press A again. Fixes a stick that drifts or does
+  not reach full tilt; kept per pad model (and adapter port), up to 8.
+
 The last row puts everything back to the
-defaults. The bindings are saved in the `GameCoobControls` UEFI variable. If a
+defaults. The bindings and settings are saved in the `GameCoobControls` UEFI variable. If a
 remap takes the last key of A, B, START or a direction, its default key comes back
 where it is free, and on the Controls page Enter and Esc always work as A and B if
 those have no key.
@@ -232,6 +244,7 @@ or while GameCoob runs:
   and third-party adapters (Mayflash and others) switched to their "Wii U" mode.
   Each port is that controller, so all four ports work for the Z easter egg.
 - **Xbox 360 and Xbox One wired controllers**, and pads that use their protocols.
+- **Switch Pro Controller** over USB (057e:2009), and pads that copy it.
 - **Any other USB HID gamepad or joystick** (PlayStation pads, generic pads,
   adapters in "PC" mode with one joystick per port).
 
@@ -239,12 +252,14 @@ On non-GameCube pads the bottom face button is A, the right one B, the left one
 X, the top one Y; the triggers are L and R, either shoulder is Z, and the Xbox / PS
 / Home button opens the system dialog. Generic pads are read by button number in
 the usual DirectInput order (PlayStation layout); one that differs can be remapped
-on the Controls page. GameCube controllers on an adapter are never remapped. The firmware's own USB stack does the transport, so
+on the Controls page. On a Switch Pro Controller that means its B is A and its A
+is B (by position, like the rest). GameCube controllers on an adapter play as
+themselves until remapped in the GC Pad column. The firmware's own USB stack does the transport, so
 the firmware must have USB enabled (if a USB keyboard works in its setup screen,
 pads work too).
 
-`scripts/fake-gamepad.py` serves a made-up adapter, Xbox 360 pad or HID pad to
-QEMU over usbredir, with scripted button presses, for testing without hardware.
+`scripts/fake-gamepad.py` serves a made-up adapter, Xbox 360 pad, HID pad or Switch
+Pro Controller to QEMU over usbredir (it logs the rumble packets it gets), with scripted button presses, for testing without hardware.
 
 ### On real hardware
 

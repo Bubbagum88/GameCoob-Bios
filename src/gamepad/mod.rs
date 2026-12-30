@@ -6,6 +6,10 @@
 //! each. Devices plugged in or pulled out while GameCoob runs are picked up
 //! by a rescan every second.
 //!
+//! A pad that turns up (a device plugged in, or a GameCube controller
+//! plugged into an adapter) gives a short rumble when rumble is on, and
+//! [`Gamepads::pulse_all`] buzzes every pad that can.
+//!
 //! [`report`] knows the controllers and their reports.
 
 pub mod report;
@@ -14,7 +18,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
-use report::{Decoder, InterfaceInfo, Pad, Start};
+use report::{Decoder, DevKey, InterfaceInfo, Out, Polled, Start};
 use uefi::boot::{self, OpenProtocolAttributes, OpenProtocolParams, ScopedProtocol, SearchType, Tpl};
 use uefi::proto::usb::io::{ControlTransfer, UsbIo};
 use uefi::{Handle, Identify};
@@ -23,6 +27,9 @@ use uefi_raw::protocol::usb::io::UsbIoProtocol;
 
 /// The largest report kept.
 const REPORT_MAX: usize = 64;
+/// How long the rumble lasts when a pad turns up, and for a test.
+const PULSE: f32 = 0.25;
+
 /// Reports kept between two polls. A slow frame still sees a button that
 /// was pressed and let go in between (64 is half a second of a pad that
 /// reports 125 times a second, even with no change).
@@ -67,14 +74,49 @@ struct Device {
     id: (u16, u16),
     io: ScopedProtocol<UsbIo>,
     ep_in: u8,
+    /// The interrupt OUT endpoint, if it has one, and the interface (for
+    /// HID SET_REPORT without one).
+    ep_out: Option<u8>,
+    ifc: u8,
+    /// Each pad's rumble: running until this time.
+    rumble_until: Vec<Option<f32>>,
     shared: Box<UnsafeCell<Shared>>,
     seen: u32,
     dec: Decoder,
-    /// Each pad's mapped buttons last frame, for actions on the press.
+    /// Each pad's buttons last frame, for actions on the press.
     prev: Vec<u32>,
+    /// Each pad was there last poll.
+    present: Vec<bool>,
 }
 
 impl Device {
+    /// Send a rumble packet.
+    fn send(&mut self, out: Out) {
+        match (out, self.ep_out) {
+            (Out::Interrupt(v), Some(ep)) => {
+                let _ = self.io.sync_interrupt_send(ep, &v, 20);
+            }
+            (Out::Interrupt(v) | Out::SetReport(v), _) => {
+                // SET_REPORT, output report: wValue = 2 << 8 | report ID.
+                let id = if self.dec_has_ids() { v[0] } else { 0 };
+                let _ = self.io.control_transfer(0x21, 0x09, 0x0200 | id as u16, self.ifc as u16, ControlTransfer::DataOut(&v), 50);
+            }
+        }
+    }
+
+    fn dec_has_ids(&self) -> bool {
+        matches!(&self.dec, Decoder::Hid(h) if h.ids)
+    }
+
+    /// Rumble pad `i` at `strength` until `until`, or stop it (strength 0).
+    fn rumble(&mut self, i: usize, strength: u8, until: f32) {
+        if let Some(out) = self.dec.rumble(i, strength) {
+            self.send(out);
+            self.rumble_until.resize(self.rumble_until.len().max(i + 1), None);
+            self.rumble_until[i] = (strength > 0).then_some(until);
+        }
+    }
+
     /// Stop the background polling (the device is still there).
     fn stop(&mut self) {
         let raw = io_raw(&mut self.io);
@@ -149,24 +191,58 @@ pub struct Gamepads {
     /// to start).
     skipped: Vec<Handle>,
     next_scan: f32,
+    /// The rumble strength (0 = off) for pads turning up and tests.
+    pub strength: u8,
+    /// The time of the last poll.
+    now: f32,
 }
 
 impl Gamepads {
     pub fn new() -> Gamepads {
-        Gamepads { devs: Vec::new(), skipped: Vec::new(), next_scan: 0.0 }
+        Gamepads { devs: Vec::new(), skipped: Vec::new(), next_scan: 0.0, strength: 0, now: 0.0 }
+    }
+
+    /// Buzz every pad that can rumble, briefly, at [`Gamepads::strength`]:
+    /// how it feels now.
+    pub fn pulse_all(&mut self) {
+        let (s, until) = (self.strength, self.now + PULSE);
+        if s == 0 {
+            return;
+        }
+        for d in &mut self.devs {
+            let pads = d.dec.pads();
+            for (i, p) in pads.iter().enumerate() {
+                if p.is_some() {
+                    d.rumble(i, s, until);
+                }
+            }
+        }
+    }
+
+    /// Whether any pad here can rumble.
+    pub fn can_rumble(&self) -> bool {
+        self.devs.iter().any(|d| d.dec.can_rumble())
     }
 
     /// The pads at time `now` (seconds): each with the controller it plays
     /// as (an adapter's ports keep their numbers, other pads take the next
-    /// controller in turn) and its buttons last frame.
-    pub fn poll(&mut self, now: f32) -> Vec<(usize, Pad, u32)> {
+    /// controller in turn), which pad it is and its buttons last frame.
+    pub fn poll(&mut self, now: f32) -> Vec<Polled> {
+        self.now = now;
         if now >= self.next_scan {
             self.next_scan = now + 1.0;
             self.scan();
         }
+        let strength = self.strength;
         let mut out = Vec::new();
         let mut next = 0;
         for d in &mut self.devs {
+            // Rumbles that ran their time.
+            for i in 0..d.rumble_until.len() {
+                if d.rumble_until[i].is_some_and(|t| now >= t) {
+                    d.rumble(i, 0, now);
+                }
+            }
             let mut queue = [([0u8; REPORT_MAX], 0usize); QUEUE];
             let fresh;
             {
@@ -196,13 +272,25 @@ impl Gamepads {
             }
             let fixed = d.dec.fixed_ports();
             d.prev.resize(pads.len(), 0);
+            d.present.resize(pads.len(), false);
             for (i, p) in pads.iter().enumerate() {
-                let Some(p) = p else { continue };
+                let Some(p) = p else {
+                    d.present[i] = false;
+                    continue;
+                };
+                // A pad that just turned up says hello.
+                if !d.present[i] && d.seen > 0 {
+                    d.present[i] = true;
+                    if strength > 0 {
+                        d.rumble(i, strength, now + PULSE);
+                    }
+                }
                 let port = if fixed { i } else { next };
                 if !fixed {
                     next += 1;
                 }
-                out.push((port & 3, *p, d.prev[i]));
+                let dev = DevKey { vendor: d.id.0, product: d.id.1, index: i as u8 };
+                out.push(Polled { port: port & 3, dev, pad: *p, prev: d.prev[i] });
                 d.prev[i] = crate::input::pad_buttons(p);
             }
         }
@@ -267,6 +355,11 @@ impl Gamepads {
 impl Drop for Gamepads {
     fn drop(&mut self) {
         for d in &mut self.devs {
+            for i in 0..d.rumble_until.len() {
+                if d.rumble_until[i].is_some() {
+                    d.rumble(i, 0, 0.0);
+                }
+            }
             d.stop();
         }
     }
@@ -317,9 +410,31 @@ fn open(h: Handle) -> Option<Device> {
             io.sync_interrupt_send(ep_out?.endpoint_address, cmd, 100).ok()?;
             dec
         }
+        (Some(dec), Start::Packets(packets)) => {
+            let out = ep_out?.endpoint_address;
+            for p in packets {
+                let mut v = alloc::vec![0u8; p.len.max(p.data.len())];
+                v[..p.data.len()].copy_from_slice(p.data);
+                io.sync_interrupt_send(out, &v, 100).ok()?;
+                if !p.reply.is_empty() {
+                    // Wait (a little) for the answer; other reports may
+                    // come first. No answer is not fatal: some copies of
+                    // the controller skip some.
+                    let mut buf = [0u8; REPORT_MAX];
+                    for _ in 0..8 {
+                        match io.sync_interrupt_receive(ep_in.endpoint_address, &mut buf, 50) {
+                            Ok(n) if buf[..n].starts_with(p.reply) => break,
+                            Ok(_) => {}
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+            dec
+        }
         (_, Start::ReportDescriptor) => {
             let desc = report_descriptor(&mut io, ifc.interface_number)?;
-            let dec = Decoder::hid(&desc)?;
+            let dec = Decoder::hid(&desc, &info)?;
             // SET_IDLE 0: report only on change (some pads need it to report at all).
             let _ = io.control_transfer(0x21, 0x0A, 0, ifc.interface_number as u16, ControlTransfer::None, 100);
             dec
@@ -343,7 +458,20 @@ fn open(h: Handle) -> Option<Device> {
         say(format_args!("GameCoob: USB gamepad {:04x}:{:04x} did not start: {:?}", info.vendor, info.product, st));
         return None;
     }
-    Some(Device { handle: h, id: (info.vendor, info.product), io, ep_in: ep_in.endpoint_address, shared, seen: 0, dec, prev: Vec::new() })
+    Some(Device {
+        handle: h,
+        id: (info.vendor, info.product),
+        io,
+        ep_in: ep_in.endpoint_address,
+        ep_out: ep_out.map(|e| e.endpoint_address),
+        ifc: ifc.interface_number,
+        rumble_until: Vec::new(),
+        shared,
+        seen: 0,
+        dec,
+        prev: Vec::new(),
+        present: Vec::new(),
+    })
 }
 
 /// A line to the serial port (not the screen, which the menu owns).

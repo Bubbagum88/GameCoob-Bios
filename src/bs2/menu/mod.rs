@@ -408,6 +408,10 @@ pub struct Pad {
     /// Controls page to bind.
     pub key: Option<crate::input::KeyCode>,
     pub pad_press: u32,
+    /// GameCube controller buttons newly pressed on an adapter, and each
+    /// pad's raw sticks (for calibrating).
+    pub gc_press: u16,
+    pub sticks: [Option<crate::input::StickSample>; 4],
 }
 
 /// What the menu shows about this PC; the driver refreshes it.
@@ -1081,7 +1085,7 @@ impl Menu {
         // only stops it.
         if let Some((num, _, left)) = &mut self.auto_boot {
             let any = pad.a || pad.b || pad.start || pad.up || pad.down || pad.left || pad.right;
-            if any || pad.system || pad.eject || pad.slot != [false; 2] || pad.key.is_some() || pad.pad_press != 0 {
+            if any || pad.system || pad.eject || pad.slot != [false; 2] || pad.key.is_some() || pad.pad_press != 0 || pad.gc_press != 0 {
                 self.auto_boot = None;
                 sound::play(se::CANCEL);
                 return None;
