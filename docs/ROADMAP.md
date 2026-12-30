@@ -29,14 +29,17 @@ Language: Rust with the [`uefi`](https://crates.io/crates/uefi) crate, `no_std`.
 
 ## Phase 2: A menu worth living in
 
-- [ ] Reorder `BootOrder`, enable/disable entries, and pick a default entry
-- [ ] Our own auto-boot countdown (boot the default entry after N seconds
+- [x] Reorder `BootOrder`, enable/disable entries, and pick a default entry
+      (Game ◀ Boot)
+- [x] Apps page: find `.efi` apps on every drive, run one, come back to the menu
+- [x] Our own auto-boot countdown (boot the default entry after N seconds
       unless a key is pressed), configurable from the menu
 - [ ] Settings page for GameCoob itself, stored in our own NVRAM variable
       under a GameCoob vendor GUID: intro on/off, palette, countdown, resolution
 - [ ] Pick the best GOP mode (native resolution) and scale the UI with it
 - [ ] Smoother text: a proportional font of our own design, anti-aliased
-- [ ] System info page: CPU, memory, firmware version, Secure Boot state
+- [x] System info page: CPU, memory, firmware version, Secure Boot state
+      (Settings ▲ Firmware ▸ System information)
 - [ ] Calendar/clock page in the spirit of the console's calendar screen
 
 ## Phase 3: Look and feel closer to the console

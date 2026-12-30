@@ -74,6 +74,12 @@ impl Canvas {
         par(&job);
     }
 
+    /// Draw the black border again on the next [`Canvas::present`] (after
+    /// another app had the screen).
+    pub fn redraw_border(&mut self) {
+        self.cleared = false;
+    }
+
     /// Push the picture; the black border around it is drawn only once.
     pub fn present(&mut self, gop: &mut GraphicsOutput) {
         if !self.cleared {

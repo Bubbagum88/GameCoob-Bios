@@ -26,7 +26,7 @@ use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use uefi::boot::{self, EventType, ScopedProtocol, Tpl};
 use uefi::proto::pi::mp::MpServices;
-use uefi::Event;
+use uefi::{Event, Handle};
 use uefi::fs::FileSystem;
 use uefi::proto::console::gop::GraphicsOutput;
 use uefi::proto::console::text::{Key, ScanCode};
@@ -162,16 +162,25 @@ impl Audio {
 }
 
 /// What the menu shows about this PC.
-fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings) -> SysInfo {
+fn sys_info(games: Vec<crate::bs2::menu::GameRow>, controls: &input::Bindings, screen: (usize, usize)) -> SysInfo {
     SysInfo {
         time: now_time(),
         entries: crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect(),
+        boot: boot_rows(),
+        boot_current: crate::vars::boot_current(),
+        auto_boot: crate::vars::auto_boot(),
+        system: crate::sysinfo::collect(screen),
         timeout: crate::vars::timeout().unwrap_or(5).min(crate::firmware::MAX_TIMEOUT),
         vendor: system::firmware_vendor().to_string(),
         fw_ui: crate::vars::firmware_ui_supported(),
         games,
         controls: controls.clone(),
     }
+}
+
+fn boot_rows() -> Vec<crate::bs2::menu::BootRow> {
+    let rows = crate::vars::boot_list().into_iter();
+    rows.map(|e| crate::bs2::menu::BootRow { num: e.num, desc: e.desc, active: e.active }).collect()
 }
 
 fn now_time() -> [i32; 6] {
@@ -190,6 +199,12 @@ fn perform(a: Action, launcher: &crate::launcher::Launcher) -> Option<String> {
         // Needs the drive: carried out by the menu loop.
         Action::StartDisc => None,
         Action::SetTimeout(s) => firmware::save_timeout(s).err(),
+        // Saved by the caller, which has the menu's list.
+        Action::SetBootOrder => None,
+        Action::SetBootActive(n, on) => firmware::save_boot_active(n, on).err(),
+        Action::SetAutoBoot(s) => firmware::save_auto_boot(s).err(),
+        // Carried out by the menu loop, which owns the screen.
+        Action::StartApp(_) => None,
         Action::SetMinimal(on) => firmware::save_minimal(on).err(),
         Action::SetCoobLogo(on) => firmware::save_coob_logo(on).err(),
         Action::SetIntroDelay(s) => firmware::save_intro_delay(s).err(),
@@ -294,7 +309,7 @@ impl Cores {
 ///
 /// Those are the defaults: the Controls page (Settings, down) remaps keys
 /// and gamepad buttons, saved in `GameCoobControls`.
-pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &Assets, ma: &MenuAssets, snd: Option<SoundArchive>) -> ! {
+pub fn play(gop_handle: Handle, mut gop: ScopedProtocol<GraphicsOutput>, cv: &mut Canvas, clock: &Clock, assets: &Assets, ma: &MenuAssets, snd: Option<SoundArchive>) -> ! {
     // Before the clocks start: connecting USB can take a moment.
     crate::gamepad::start_usb();
     let mut audio = Audio::open(snd);
@@ -313,6 +328,7 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
     let mut bs2 = Bs2Main::new(assets, drive, load_cards(&boot_paths), Box::new(UefiVolumes), Box::new(crate::setup::UefiSetup));
     let launcher = crate::launcher::Launcher::load();
     let cores = Cores::open();
+    let screen = gop.current_mode_info().resolution();
     // Rendered at the screen's resolution, adjusted to keep up with the logic.
     let mut res = ResScale::new(cv);
     let mut stats = Stats::default();
@@ -414,12 +430,58 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
                     AppAction::Stats => show_stats = !show_stats,
                 }
             }
-            if let Some(act) = bs2.update(assets, ma, &input, || sys_info(launcher.rows(), &binds)) {
+            if let Some(act) = bs2.update(assets, ma, &input, || sys_info(launcher.rows(), &binds, screen)) {
                 if let (Action::SetControls, Some(m)) = (act, &mut bs2.menu) {
                     binds = m.info.controls.clone();
                     keys = Keyboard::new(&binds.keys);
                     if let Err(e) = crate::firmware::save_controls(&binds.encode()) {
                         m.notify(e);
+                    }
+                }
+                if let (Action::SetBootOrder, Some(m)) = (act, &mut bs2.menu) {
+                    let order: Vec<u16> = m.info.boot.iter().map(|r| r.num).collect();
+                    if let Err(e) = crate::firmware::save_boot_order(&order) {
+                        m.notify(e);
+                    }
+                }
+                if let Action::StartApp(n) = act {
+                    let app = bs2.menu.as_ref().and_then(|m| m.app(n as usize));
+                    if let Some((vol, path)) = app {
+                        if let Some(a) = &mut audio {
+                            a.close();
+                        }
+                        // The other processors keep waiting in `ap_loop`
+                        // meanwhile: waking them a second time through
+                        // MpServices crashes them on OVMF, so an app that
+                        // wants more processors finds them busy.
+                        let mode = gop.current_mode_info();
+                        // Hand the screen back to the firmware's console
+                        // so the app can draw (and print) on it.
+                        drop(gop);
+                        let _ = boot::connect_controller(gop_handle, &[], None, true);
+                        let _ = system::with_stdout(|o| o.clear());
+                        let r = crate::fs::start_app(&vol, &path);
+                        gop = match boot::open_protocol_exclusive::<GraphicsOutput>(gop_handle) {
+                            Ok(g) => g,
+                            Err(_) => crate::firmware::restart(),
+                        };
+                        restore_mode(&mut gop, &mode);
+                        cv.redraw_border();
+                        if let Some(a) = &mut audio {
+                            a.out = Hda::open();
+                        }
+                        // Keys pressed in the app stay there.
+                        while let Ok(Some(_)) = system::with_stdin(|i| i.read_key()) {}
+                        last_tsc = clock.now();
+                        last_played = audio.as_ref().map_or(0.0, |a| a.played());
+                        let note = match r {
+                            Ok(s) if s.is_success() => alloc::format!("Back from {path}."),
+                            Ok(s) => alloc::format!("The app ended with {s:?}."),
+                            Err(e) => e,
+                        };
+                        if let Some(m) = &mut bs2.menu {
+                            m.notify(note);
+                        }
                     }
                 }
                 let leaves = matches!(act, Action::Boot(_) | Action::Launch(_) | Action::StartDisc);
@@ -444,6 +506,11 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
                     if let Some(m) = &mut bs2.menu {
                         m.notify(msg);
                     }
+                }
+                // Show what the firmware really has now, written or not.
+                if let (Action::SetBootOrder | Action::SetBootActive(..), Some(m)) = (act, &mut bs2.menu) {
+                    m.info.boot = boot_rows();
+                    m.info.entries = crate::vars::boot_entries().into_iter().map(|e| (e.num, e.desc)).collect();
                 }
             }
             if bs2.menu.is_some() {
@@ -483,7 +550,7 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
             run(w);
         });
         let d2 = clock.now();
-        cv.present(gop);
+        cv.present(&mut gop);
         let d3 = clock.now();
         res.frame(d3 - d0);
         if stats.add(d3, [d1 - d0, d2 - d1, d3 - d2]) && (log_stats || show_stats) {
@@ -492,6 +559,17 @@ pub fn play(gop: &mut GraphicsOutput, cv: &mut Canvas, clock: &Clock, assets: &A
     }
 }
 
+
+/// Put the screen back in the mode GameCoob had before an app changed it.
+fn restore_mode(gop: &mut GraphicsOutput, was: &uefi::proto::console::gop::ModeInfo) {
+    if gop.current_mode_info().resolution() == was.resolution() {
+        return;
+    }
+    let m = gop.modes().find(|m| m.info().resolution() == was.resolution() && m.info().pixel_format() == was.pixel_format());
+    if let Some(m) = m {
+        let _ = gop.set_mode(&m);
+    }
+}
 
 /// The firmware's key as a [`KeyCode`].
 fn key_code(key: Key) -> Option<KeyCode> {

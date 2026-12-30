@@ -34,6 +34,7 @@ mod launcher;
 mod ramdisk;
 mod sdk;
 mod setup;
+mod sysinfo;
 mod vars;
 
 use core::time::Duration;
@@ -77,7 +78,7 @@ fn main() -> Status {
     display::hold(&mut gop, display::delay(setting, &outputs), 0.0, &|| clock.now());
 
     let _ = system::with_stdin(|i| i.reset(false));
-    boot_intro::play(&mut gop, &mut canvas, &clock, &assets, &menu_assets, sound)
+    boot_intro::play(handle, gop, &mut canvas, &clock, &assets, &menu_assets, sound)
 }
 
 /// Without a usable dump there is nothing to show: say where it goes, wait

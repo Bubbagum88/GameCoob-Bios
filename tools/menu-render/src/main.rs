@@ -67,7 +67,7 @@ mod png;
 
 use bs2::menu::backend::{FakeCards, FakeDrive};
 use bs2::bs2main::{Bs2Main, FrameInput};
-use bs2::menu::{GameRow, MenuAssets, SysInfo};
+use bs2::menu::{BootRow, GameRow, MenuAssets, SysInfo};
 use bs2::pad;
 use std::collections::HashMap;
 use sdk::mtx as psmtx;
@@ -84,6 +84,13 @@ fn info(frame: u32) -> SysInfo {
             (0x0000, "UEFI Shell".into()),
             (0x0004, "EFI Network".into()),
         ],
+        boot: [(0x0001, "Windows Boot Manager", true), (0x0003, "UEFI: Fedora Linux", true), (0x0000, "UEFI Shell", true), (0x0002, "UEFI PXEv4", false), (0x0004, "EFI Network", true)]
+            .into_iter()
+            .map(|(num, desc, active)| BootRow { num, desc: desc.into(), active })
+            .collect(),
+        boot_current: Some(0x0001),
+        auto_boot: 0,
+        system: Vec::new(),
         timeout: 5,
         vendor: "EDK II".into(),
         fw_ui: true,

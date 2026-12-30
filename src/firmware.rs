@@ -65,12 +65,26 @@ pub fn save_coob_logo(on: bool) -> Result<(), String> {
     vars::set_coob_logo(on).map_err(|err| format!("Could not save the intro logo: {:?}", err.status()))
 }
 
+pub fn save_auto_boot(secs: u8) -> Result<(), String> {
+    vars::set_auto_boot(secs).map_err(|err| format!("Could not save Auto boot: {:?}", err.status()))
+}
+
 pub fn save_jingle(j: u8) -> Result<(), String> {
     vars::set_jingle(j).map_err(|err| format!("Could not save the boot jingle: {:?}", err.status()))
 }
 
 pub fn save_intro_delay(secs: Option<u8>) -> Result<(), String> {
     vars::set_intro_delay(secs).map_err(|err| format!("Could not save the intro delay: {:?}", err.status()))
+}
+
+/// Save the visible boot entries' order as BootOrder.
+pub fn save_boot_order(order: &[u16]) -> Result<(), String> {
+    vars::set_boot_order(order).map_err(|err| format!("Could not save BootOrder: {:?}", err.status()))
+}
+
+/// Turn Boot#### on or off.
+pub fn save_boot_active(num: u16, on: bool) -> Result<(), String> {
+    vars::set_boot_active(num, on).map_err(|err| format!("Could not change Boot{num:04X}: {:?}", err.status()))
 }
 
 pub fn save_timeout(secs: u16) -> Result<(), String> {

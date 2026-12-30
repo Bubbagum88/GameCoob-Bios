@@ -30,27 +30,82 @@ fn le_u16s(b: &[u8]) -> Vec<u16> {
 pub struct BootEntry {
     pub num: u16,
     pub desc: String,
+    /// LOAD_OPTION_ACTIVE: the firmware tries it when booting.
+    pub active: bool,
 }
 
 /// Active, visible entries in BootOrder order.
 pub fn boot_entries() -> Vec<BootEntry> {
-    let order = read(cstr16!("BootOrder")).map(|b| le_u16s(&b)).unwrap_or_default();
-    order.into_iter().filter_map(boot_entry).collect()
+    boot_list().into_iter().filter(|e| e.active).collect()
+}
+
+/// Every visible entry in BootOrder order, turned off ones included.
+pub fn boot_list() -> Vec<BootEntry> {
+    boot_order().into_iter().filter_map(boot_entry).collect()
+}
+
+fn boot_order() -> Vec<u16> {
+    read(cstr16!("BootOrder")).map(|b| le_u16s(&b)).unwrap_or_default()
+}
+
+fn boot_name(num: u16) -> Option<CString16> {
+    CString16::try_from(format!("Boot{num:04X}").as_str()).ok()
 }
 
 fn boot_entry(num: u16) -> Option<BootEntry> {
-    let name = CString16::try_from(format!("Boot{num:04X}").as_str()).ok()?;
-    let data = read(&name)?;
+    let data = read(&boot_name(num)?)?;
     // EFI_LOAD_OPTION: u32 Attributes, u16 FilePathListLength, CHAR16 Description[]...
     if data.len() < 8 {
         return None;
     }
     let attr = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
-    if attr & LOAD_OPTION_ACTIVE == 0 || attr & LOAD_OPTION_HIDDEN != 0 {
+    if attr & LOAD_OPTION_HIDDEN != 0 {
         return None;
     }
     let desc: Vec<u16> = le_u16s(&data[6..]).into_iter().take_while(|&c| c != 0).collect();
-    Some(BootEntry { num, desc: String::from_utf16_lossy(&desc) })
+    Some(BootEntry { num, desc: String::from_utf16_lossy(&desc), active: attr & LOAD_OPTION_ACTIVE != 0 })
+}
+
+/// The Boot#### that started this boot (GameCoob itself, when the
+/// firmware started it from an entry).
+pub fn boot_current() -> Option<u16> {
+    read(cstr16!("BootCurrent")).filter(|b| b.len() >= 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// Put the visible entries in the order `visible`. Hidden entries (and
+/// any not listed) keep their places in BootOrder; the listed ones fill
+/// the places the listed ones had, in the new order.
+pub fn set_boot_order(visible: &[u16]) -> uefi::Result {
+    let mut order = boot_order();
+    let mut next = visible.iter().copied();
+    for slot in order.iter_mut() {
+        if visible.contains(slot) {
+            if let Some(n) = next.next() {
+                *slot = n;
+            }
+        }
+    }
+    let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
+    runtime::set_variable(cstr16!("BootOrder"), GLOBAL, attrs(), &bytes)
+}
+
+/// Turn Boot#### on or off (LOAD_OPTION_ACTIVE); the firmware skips an
+/// entry that is off. Its other bytes and the variable's attributes stay.
+pub fn set_boot_active(num: u16, on: bool) -> uefi::Result {
+    let name = boot_name(num).ok_or(uefi::Status::INVALID_PARAMETER)?;
+    let (data, va) = runtime::get_variable_boxed(&name, GLOBAL)?;
+    let mut data = data.into_vec();
+    if data.len() < 8 {
+        return Err(uefi::Status::VOLUME_CORRUPTED.into());
+    }
+    let mut attr = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+    if on {
+        attr |= LOAD_OPTION_ACTIVE;
+    } else {
+        attr &= !LOAD_OPTION_ACTIVE;
+    }
+    data[..4].copy_from_slice(&attr.to_le_bytes());
+    runtime::set_variable(&name, GLOBAL, va, &data)
 }
 
 /// Description of the boot entry GameCoob makes for a disc when the
@@ -173,6 +228,16 @@ pub fn jingle() -> u8 {
 
 pub fn set_jingle(j: u8) -> uefi::Result {
     runtime::set_variable(cstr16!("GameCoobJingle"), GAMECOOB, attrs(), &[j])
+}
+
+/// The main menu's Auto boot wait (the Boot page), saved as
+/// `GameCoobAutoBoot` (one byte: seconds, 0 = off). Off when unset.
+pub fn auto_boot() -> u8 {
+    runtime::get_variable_boxed(cstr16!("GameCoobAutoBoot"), GAMECOOB).ok().and_then(|(b, _)| b.first().copied()).unwrap_or(0)
+}
+
+pub fn set_auto_boot(secs: u8) -> uefi::Result {
+    runtime::set_variable(cstr16!("GameCoobAutoBoot"), GAMECOOB, attrs(), &[secs])
 }
 
 /// The black hold before the intro ([`crate::display`]), saved as

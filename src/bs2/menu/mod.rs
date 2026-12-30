@@ -20,7 +20,9 @@
 //! and new ones (Files, Drives, Boot, Apps, Firmware, Controls). The main cube's
 //! Memory Card side is labelled "Memory".
 
+pub mod apps;
 pub mod backend;
+mod boot;
 pub mod card_image;
 pub mod explorer;
 pub mod volumes;
@@ -411,8 +413,19 @@ pub struct Pad {
 pub struct SysInfo {
     /// year, month 1..12, day, hour, minute, second
     pub time: [i32; 6],
-    /// (Boot#### number, description) in BootOrder order.
+    /// (Boot#### number, description) in BootOrder order, only the
+    /// entries that are on.
     pub entries: Vec<(u16, String)>,
+    /// Every visible boot entry in BootOrder order, off ones included
+    /// (the Boot page edits them).
+    pub boot: Vec<BootRow>,
+    /// BootCurrent: the entry GameCoob was started from.
+    pub boot_current: Option<u16>,
+    /// System information rows (label, value) for the Firmware page.
+    pub system: Vec<(String, String)>,
+    /// Auto boot: seconds the menu waits before it boots the first entry
+    /// that is on (0 = off).
+    pub auto_boot: u8,
     pub timeout: u16,
     pub vendor: String,
     pub fw_ui: bool,
@@ -421,6 +434,15 @@ pub struct SysInfo {
     pub games: Vec<GameRow>,
     /// The key and gamepad bindings (the Controls page edits them).
     pub controls: crate::input::Bindings,
+}
+
+/// One firmware boot entry (Boot####) on the Boot page.
+#[derive(Clone, Default)]
+pub struct BootRow {
+    pub num: u16,
+    pub desc: String,
+    /// LOAD_OPTION_ACTIVE: the firmware tries it when booting.
+    pub active: bool,
 }
 
 /// One game in Game Play's game list.
@@ -442,6 +464,14 @@ pub enum Action {
     /// a PC disc, or launch a GameCube disc's game in its emulator.
     StartDisc,
     SetTimeout(u16),
+    /// Save the order of [`SysInfo::boot`] as BootOrder.
+    SetBootOrder,
+    /// Turn Boot#### on (true) or off.
+    SetBootActive(u16, bool),
+    /// Save the Auto boot setting (seconds, 0 = off).
+    SetAutoBoot(u8),
+    /// Run app n of the Apps page ([`Menu::app`]) and come back.
+    StartApp(u16),
     /// Save minimal mode (on or off).
     SetMinimal(bool),
     /// Save the intro logo option (true = "GAMECOOB").
@@ -499,7 +529,11 @@ pub struct Menu {
     pub lang: usize,
     slot_glow: [i16; 2],
     // Submenus.
-    boot_sel: usize,
+    boot: boot::BootPage,
+    apps: apps::AppsPage,
+    /// GameCoob's Auto boot: the entry it will boot and the frames left;
+    /// any button stops it.
+    auto_boot: Option<(u16, String, u32)>,
     controls: controls::Controls,
     options: options::Options,
     calendar: calendar::Calendar,
@@ -571,7 +605,9 @@ impl Menu {
             guide_lang: 0,
             lang: 0,
             slot_glow: [0; 2],
-            boot_sel: 0,
+            boot: boot::BootPage::new(),
+            apps: apps::AppsPage::new(),
+            auto_boot: auto_boot_target(&info),
             controls: controls::Controls::new(),
             options: options::Options::new(&ma.option, 0, timeout),
             calendar: calendar::Calendar::new(),
@@ -599,6 +635,11 @@ impl Menu {
     /// bind; the app's own keys (reset, ...) stay out of it until then.
     pub fn capturing(&self) -> bool {
         self.state == St::Page && self.page == Page::Controls && self.controls.capturing()
+    }
+
+    /// GameCoob: app n of the Apps page (volume id, path).
+    pub fn app(&self, n: usize) -> Option<(String, String)> {
+        self.apps.apps.get(n).map(|a| (a.vol.clone(), a.path.clone()))
     }
 
     /// Show a short note in the current submenu (e.g. a firmware error).
@@ -697,10 +738,17 @@ impl Menu {
                 Some(Target::Page(pg)) => {
                     self.page = pg;
                     if pg == subcube::Page::Firmware {
+                        self.fwsetup.info = self.info.system.clone();
                         self.fwsetup.enter();
                     }
                     if pg == subcube::Page::Controls {
                         self.controls.enter();
+                    }
+                    if pg == subcube::Page::BootNow {
+                        self.boot.enter();
+                    }
+                    if pg == subcube::Page::Apps {
+                        self.apps.enter(&mut *self.vols);
                     }
                     self.next = St::Page;
                 }
@@ -1017,6 +1065,22 @@ impl Menu {
         // and drive backends stand in for the card thread and the DVD
         // state machine, which run beside Menu_Update on the console.
         self.frame += 1;
+        // GameCoob: Auto boot counts down until any button; that press
+        // only stops it.
+        if let Some((num, _, left)) = &mut self.auto_boot {
+            let any = pad.a || pad.b || pad.start || pad.up || pad.down || pad.left || pad.right;
+            if any || pad.system || pad.eject || pad.slot != [false; 2] || pad.key.is_some() || pad.pad_press != 0 {
+                self.auto_boot = None;
+                sound::play(se::CANCEL);
+                return None;
+            }
+            if *left == 0 {
+                let num = *num;
+                self.auto_boot = None;
+                return Some(Action::Boot(num));
+            }
+            *left -= 1;
+        }
         if pad.eject {
             self.drive.toggle_tray();
         }
@@ -1213,24 +1277,38 @@ impl Menu {
                     controls::Upd::Changed => (St::Page, Some(Action::SetControls)),
                 };
             }
+            if self.page == Page::BootNow {
+                let mut note = None;
+                let r = self.boot.update(p, &mut self.info.boot, self.info.boot_current, self.info.auto_boot, &mut note);
+                if let Some(n) = note {
+                    self.notify(n);
+                }
+                return match r {
+                    boot::Upd::Stay => (St::Page, None),
+                    boot::Upd::Back => (self.page.face(), None),
+                    boot::Upd::Boot(num) => (St::Page, Some(Action::Boot(num))),
+                    boot::Upd::Order => (St::Page, Some(Action::SetBootOrder)),
+                    boot::Upd::AutoBoot(s) => {
+                        self.info.auto_boot = s;
+                        (St::Page, Some(Action::SetAutoBoot(s)))
+                    }
+                    boot::Upd::Active(num, on) => {
+                        if let Some(r) = self.info.boot.iter_mut().find(|r| r.num == num) {
+                            r.active = on;
+                        }
+                        (St::Page, Some(Action::SetBootActive(num, on)))
+                    }
+                };
+            }
+            if self.page == Page::Apps {
+                return match self.apps.update(p) {
+                    apps::Upd::Stay => (St::Page, None),
+                    apps::Upd::Back => (self.page.face(), None),
+                    apps::Upd::Start(i) => (St::Page, Some(Action::StartApp(i as u16))),
+                };
+            }
             if p.b {
                 return (self.page.face(), None);
-            }
-            if self.page == Page::BootNow {
-                // A list like Game Play's boot list: pick, A boots it
-                // once (BootNext).
-                let n = self.info.entries.len().min(subcube::BOOT_ROWS);
-                if p.up && self.boot_sel > 0 {
-                    self.boot_sel -= 1;
-                }
-                if p.down && self.boot_sel + 1 < n {
-                    self.boot_sel += 1;
-                }
-                if p.a {
-                    if let Some(&(num, _)) = self.info.entries.get(self.boot_sel) {
-                        return (St::Page, Some(Action::Boot(num)));
-                    }
-                }
             }
             return (St::Page, None);
         }
@@ -1285,6 +1363,14 @@ impl Menu {
         self.draw_submenus(&mut ui, ma);
         self.draw_page(&mut ui, ma);
         self.draw_guide(&mut ui, ma, 255);
+        if let Some((_, desc, left)) = &self.auto_boot {
+            let secs = left.div_ceil(LOGIC_FPS).max(1);
+            // between the cube and the button guide
+            let s = cp1252(&format!("Starting {desc} in {secs}. Any button stays here."));
+            let s = fit(&ma.font, &s, 520.0, 16.0);
+            ui.label(&ma.font, 294.0, 360.0, 16.0, &s, SHADOW, 0);
+            ui.label(&ma.font, 292.0, 358.0, 16.0, &s, [1.0, 0.93, 0.6, 1.0], 0);
+        }
         let pulse = (self.highlight - 50) as f32 / 70.0;
         self.explorer.draw(&mut ui, ma, pulse);
         self.sys.draw(&mut ui, ma, self.lang, pulse);
@@ -1608,9 +1694,18 @@ impl Menu {
             self.draw_message(ui, ma, t);
             return;
         }
-        let lines = self.page.lines(&self.info.entries, self.info.fw_ui);
-        let sel = (self.page == Page::BootNow && !self.info.entries.is_empty()).then_some(self.boot_sel + 1);
-        subcube::draw_page(ui, ma, self.page.title(), &lines, sel, t);
+        if self.page == Page::Apps {
+            self.apps.draw(ui, ma, t);
+            self.draw_message(ui, ma, t);
+            return;
+        }
+        if self.page == Page::BootNow {
+            self.boot.draw(ui, ma, &self.info.boot, self.info.boot_current, self.info.auto_boot, t);
+            self.draw_message(ui, ma, t);
+            return;
+        }
+        let lines = self.page.lines();
+        subcube::draw_page(ui, ma, self.page.title(), &lines, None, t);
         self.draw_message(ui, ma, t);
     }
 
@@ -1819,6 +1914,19 @@ fn rgb(r: u8, g: u8, b: u8) -> Rgba {
 }
 
 /// Cut `s` with "..." so it fits `w` at glyph size `size`.
+/// Menu logic frames per second (BS2's PAL VI rate).
+const LOGIC_FPS: u32 = 50;
+
+/// Auto boot's entry: the first one that is on, other than the entry
+/// GameCoob itself started from; with the frames to wait.
+fn auto_boot_target(info: &SysInfo) -> Option<(u16, String, u32)> {
+    if info.auto_boot == 0 {
+        return None;
+    }
+    let r = info.boot.iter().find(|r| r.active && Some(r.num) != info.boot_current)?;
+    Some((r.num, r.desc.clone(), info.auto_boot as u32 * LOGIC_FPS))
+}
+
 fn fit(font: &UiFont, s: &[u8], w: f32, size: f32) -> Vec<u8> {
     if font.width(s, size, 0.0) <= w {
         return s.to_vec();
