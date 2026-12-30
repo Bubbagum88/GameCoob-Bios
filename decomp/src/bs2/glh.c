@@ -127,47 +127,61 @@ void Glh_DrawEdge(s16 x, s16 y, s16 w, s16 h, u16 tex, u8 flip, u8 horiz) {
 }
 
 /* 0x81309948: a 9-slice frame around the rectangle x, y, w, h */
-static inline void Glh_DrawSlices(GlhFrame *f, s32 x, s32 y, s32 w, s32 h, s32 right, s32 bottom) {
-    TexHeader *tex = TXH_TEX(f->tex[0]);
-    s16 cw = tex->width * 16;
-    s16 ch = tex->height * 16;
-    s32 left = x - cw;
-    s32 top = y - ch;
+static inline void Glh_DrawSlices(GlhFrame *f, s32 x, s32 y, s32 w, u32 h, s32 right, int bottom) {
+    s16 cw3;
+    s16 ch;
+    s16 cw;
+    s32 left;
+    TexHeader *tex;
+    GlhFrame *f2;
+    u32 top;
+    u32 tex3;
+    u8 *fl;
 
-    Glh_DrawCorner(left, top, cw, ch, f->tex[0], f->flips >> 6);
-    Glh_DrawCorner(right, top, cw, ch, f->tex[1], f->flips >> 4);
-    Glh_DrawCorner(left, bottom, cw, ch, f->tex[2], f->flips >> 2);
-    Glh_DrawCorner(right, bottom, cw, ch, f->tex[3], f->flips);
-    Glh_DrawEdge(x, top, w, ch, f->tex[1], f->flips >> 4, TRUE);
-    Glh_DrawEdge(x, bottom, w, ch, f->tex[3], f->flips, TRUE);
-    Glh_DrawEdge(left, y, cw, h, f->tex[2], f->flips >> 2, FALSE);
-    Glh_DrawEdge(right, y, cw, h, f->tex[3], f->flips, FALSE);
+    tex = TXH_TEX(f->tex[0]);
+    cw = tex->width * 16;
+    left = x - cw;
+    fl = &f->flips;
+    ch = tex->height * 16;
+    top = y - ch;
+    f2 = f;
+    Glh_DrawCorner(left, top, cw, ch, f2->tex[0], f->flips >> 6);
+    cw3 = cw;
+    Glh_DrawCorner(right, top, cw, ch, f->tex[1], *fl >> 4);
+    Glh_DrawCorner(left, bottom, cw3, ch, f->tex[2], *fl >> 2);
+    Glh_DrawCorner(right, bottom, cw, ch, f->tex[3], *fl);
+    Glh_DrawEdge(x, top, w, ch, f->tex[1], *fl >> 4, TRUE);
+    Glh_DrawEdge(x, bottom, w, ch, f->tex[3], *fl, TRUE);
+    Glh_DrawEdge(left, y, cw, h, f->tex[2], *fl >> 2, FALSE);
+    tex3 = f->tex[3];
+    Glh_DrawEdge(right, y, cw, h, tex3, *fl, FALSE);
 }
 
 void Glh_DrawPaneRect(u16 pane, void *glh, GXColor *c, s32 x, s32 y, s32 w, s32 h) {
-    u32 c0;
-    u8 pad[8];
-    u8 alpha;
-    u32 c2;
-    u32 c3;
     u32 a0;
+    u32 c2;
     u32 a1;
-    u32 a2;
     u32 c1;
+    u32 a2;
     u32 a3;
+    u32 alpha;
     GlhFrame *frames;
+    u8 pad[8];
+    u32 c0;
+    u32 c3b;
+    u32 c3;
 
     frames = GLH_FRAMES(glh);
     c1 = frames[pane].color[1];
-    alpha = c->a;
     c2 = frames[pane].color[2];
+    alpha = c->a;
     c0 = frames[pane].color[0];
     a0 = alpha * (c0 & 0xFF) / 255;
     a1 = alpha * (c1 & 0xFF) / 255;
     c3 = frames[pane].color[3];
     a2 = alpha * (c2 & 0xFF) / 255;
-    a3 = alpha * (c3 & 0xFF) / 255;
-
+    c3b = c3;
+    a3 = alpha * (c3b & 0xFF) / 255;
     if (a0 > 0xFF) {
         a0 = 0xFF;
     }
@@ -194,7 +208,7 @@ void Glh_DrawPaneRect(u16 pane, void *glh, GXColor *c, s32 x, s32 y, s32 w, s32 
 
     GX_Setup2D(1, 0, 0);
     GXSetChanMatColor(GX_COLOR0A0, *c);
-    Glh_DrawSlices(&frames[pane], x, y, w, h, x + w, y + h);
+    Glh_DrawSlices(&frames[pane], x, y, w, h, w + x, y + h);
 }
 
 static inline void Glh_DrawTextBg(u16 pane, void *glh, GXColor *c, s32 dx, s32 dy, s32 w, s32 h) {
