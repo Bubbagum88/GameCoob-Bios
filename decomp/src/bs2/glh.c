@@ -146,6 +146,7 @@ static inline void Glh_DrawSlices(GlhFrame *f, s16 x, s16 y, s16 w, s16 h, s16 r
 
 void Glh_DrawPaneRect(u16 pane, void *glh, GXColor *c, s32 x, s32 y, s32 w, s32 h) {
     GlhFrame *frames = GLH_FRAMES(glh);
+    u8 pad[8];
     u8 alpha = c->a;
     u32 c0 = frames[pane].color[0];
     u32 c1 = frames[pane].color[1];

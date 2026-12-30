@@ -411,7 +411,8 @@ void CardFile_Clear(u8 slot, s16 file) {
 void* CardThread_Main(void* arg) {
     OSMessage msg;
     BOOL enabled = FALSE;
-    int cmd;
+    s16 cmd;
+    u8 s;
 
     sCardMounted[0] = FALSE;
     sCardMounted[1] = FALSE;
@@ -438,13 +439,16 @@ void* CardThread_Main(void* arg) {
                 CardThread_DoFormat(CARD_MSG_SLOT((u32)msg));
                 break;
             case CARD_CMD_COPY:
-                CardThread_DoCopyMove(CARD_MSG_SLOT((u32)msg), CARD_MSG_FILE((u32)msg), CARD_MSG_CMD((u32)msg));
+                s = CARD_MSG_SLOT((u32)msg);
+                CardThread_DoCopyMove(s, CARD_MSG_FILE((u32)msg), CARD_MSG_CMD((u32)msg));
                 break;
             case CARD_CMD_MOVE:
-                CardThread_DoCopyMove(CARD_MSG_SLOT((u32)msg), CARD_MSG_FILE((u32)msg), CARD_MSG_CMD((u32)msg));
+                s = CARD_MSG_SLOT((u32)msg);
+                CardThread_DoCopyMove(s, CARD_MSG_FILE((u32)msg), CARD_MSG_CMD((u32)msg));
                 break;
             case CARD_CMD_ERASE:
-                CardThread_DoErase(CARD_MSG_SLOT((u32)msg), CARD_MSG_FILE((u32)msg));
+                s = CARD_MSG_SLOT((u32)msg);
+                CardThread_DoErase(s, CARD_MSG_FILE((u32)msg));
                 break;
             case CARD_CMD_REFRESH:
                 CardThread_DoRefresh();
