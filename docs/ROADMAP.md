@@ -78,7 +78,7 @@ allowed values, and the variable it lives in (usually `Setup`).
 - [x] Read and write values through `EFI_HII_CONFIG_ROUTING_PROTOCOL`, the same
       path the vendor setup screen uses, never raw offsets into `Setup`
 - [x] Render forms in our UI (Settings > Firmware)
-- [ ] Search across all forms
+- [x] Search across all forms (Firmware ▸ Search settings, keyboard)
 - [x] Safety: changes are only staged until Review lists them (old and new
       value) and Save is picked; the old bytes are backed up to
       `\EFI\GameCoob\Setup` first (no backup, no save); Backups puts one back;

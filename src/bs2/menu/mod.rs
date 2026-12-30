@@ -23,6 +23,7 @@
 pub mod apps;
 pub mod backend;
 mod boot;
+pub mod drives;
 pub mod card_image;
 pub mod explorer;
 pub mod volumes;
@@ -531,6 +532,7 @@ pub struct Menu {
     // Submenus.
     boot: boot::BootPage,
     apps: apps::AppsPage,
+    drives: drives::DrivesPage,
     /// GameCoob's Auto boot: the entry it will boot and the frames left;
     /// any button stops it.
     auto_boot: Option<(u16, String, u32)>,
@@ -607,6 +609,7 @@ impl Menu {
             slot_glow: [0; 2],
             boot: boot::BootPage::new(),
             apps: apps::AppsPage::new(),
+            drives: drives::DrivesPage::new(),
             auto_boot: auto_boot_target(&info),
             controls: controls::Controls::new(),
             options: options::Options::new(&ma.option, 0, timeout),
@@ -634,7 +637,7 @@ impl Menu {
     /// GameCoob: the Controls page is waiting for a key or button to
     /// bind; the app's own keys (reset, ...) stay out of it until then.
     pub fn capturing(&self) -> bool {
-        self.state == St::Page && self.page == Page::Controls && self.controls.capturing()
+        self.state == St::Page && ((self.page == Page::Controls && self.controls.capturing()) || (self.page == Page::Firmware && self.fwsetup.typing()))
     }
 
     /// GameCoob: app n of the Apps page (volume id, path).
@@ -749,6 +752,9 @@ impl Menu {
                     }
                     if pg == subcube::Page::Apps {
                         self.apps.enter(&mut *self.vols);
+                    }
+                    if pg == subcube::Page::Drives {
+                        self.drives.enter(&mut *self.vols);
                     }
                     self.next = St::Page;
                 }
@@ -1300,6 +1306,9 @@ impl Menu {
                     }
                 };
             }
+            if self.page == Page::Drives {
+                return if self.drives.update(p) { (self.page.face(), None) } else { (St::Page, None) };
+            }
             if self.page == Page::Apps {
                 return match self.apps.update(p) {
                     apps::Upd::Stay => (St::Page, None),
@@ -1691,6 +1700,11 @@ impl Menu {
         }
         if self.page == Page::Controls {
             self.controls.draw(ui, ma, &self.info.controls, t);
+            self.draw_message(ui, ma, t);
+            return;
+        }
+        if self.page == Page::Drives {
+            self.drives.draw(ui, ma, t);
             self.draw_message(ui, ma, t);
             return;
         }

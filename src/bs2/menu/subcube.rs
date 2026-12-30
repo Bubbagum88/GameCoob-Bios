@@ -155,19 +155,11 @@ impl Page {
     pub fn lines(self) -> Vec<String> {
         let s = |t: &str| String::from(t);
         match self {
-            // drawn by fwsetup.rs, boot.rs, apps.rs
-            Page::Firmware | Page::BootNow | Page::Apps => Vec::new(),
+            // drawn by fwsetup.rs, boot.rs, apps.rs, drives.rs
+            Page::Firmware | Page::BootNow | Page::Apps | Page::Drives => Vec::new(),
             Page::Files => [
                 "Browse and convert memory card",
                 "files and card images on your drives.",
-                "",
-                "Coming soon.",
-            ]
-            .map(s)
-            .to_vec(),
-            Page::Drives => [
-                "Your hard drives and SSDs, their",
-                "partitions, sizes and health.",
                 "",
                 "Coming soon.",
             ]

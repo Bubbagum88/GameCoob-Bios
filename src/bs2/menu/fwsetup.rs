@@ -21,6 +21,7 @@ use super::{MenuAssets, Pad, SHADOW, WHITE, with_a};
 use super::super::sound::{self, se};
 use super::super::ui::{cp1252, Ui};
 use crate::hii::ifr::Kind;
+use crate::input::KeyCode;
 use crate::hii::{Db, Firmware};
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -40,6 +41,8 @@ enum View {
     Restore(String),
     /// System information ([`FwSetup::info`]).
     Info,
+    /// Search every page's settings for [`FwSetup::query`].
+    Search,
 }
 
 struct Level {
@@ -66,6 +69,8 @@ enum Act {
     Export,
     Restore(String),
     DoRestore(String),
+    /// A search result: open its page on that setting.
+    Goto { set: usize, form: usize, label: String },
 }
 
 struct Row {
@@ -102,11 +107,13 @@ pub struct FwSetup {
     stack: Vec<Level>,
     /// System information rows (label, value), set by the menu.
     pub info: Vec<(String, String)>,
+    /// What Search looks for (typed on the keyboard).
+    query: String,
 }
 
 impl FwSetup {
     pub fn new() -> FwSetup {
-        FwSetup { db: None, error: None, stack: alloc::vec![Level { view: View::Root, sel: 0, top: 0 }], info: Vec::new() }
+        FwSetup { db: None, error: None, stack: alloc::vec![Level { view: View::Root, sel: 0, top: 0 }], info: Vec::new(), query: String::new() }
     }
 
     /// Back to the top list (the page was entered again).
@@ -146,6 +153,7 @@ impl FwSetup {
             View::Review => String::from("Review"),
             View::Backups(_) | View::Restore(_) => String::from("Backups"),
             View::Info => String::from("System"),
+            View::Search => String::from("Search"),
         }
     }
 
@@ -178,6 +186,10 @@ impl FwSetup {
                         v.push(r);
                         v.push(Row::new("Discard changes", Act::Discard));
                     }
+                    let mut r = Row::new("Search settings", Act::Open(View::Search));
+                    r.value = String::from(">");
+                    r.help = String::from("Type part of a setting's name on the keyboard.");
+                    v.push(r);
                     let mut r = Row::new("Backups", Act::Backups);
                     r.help = format!("Settings from before each save, in {DIR}.");
                     v.push(r);
@@ -263,6 +275,47 @@ impl FwSetup {
                 v.push(r);
                 v.push(Row::new("Keep editing", Act::Back));
             }
+            View::Search => {
+                let mut r = Row::new(format!("Find: {}_", self.query), Act::None);
+                r.head = true;
+                v.push(r);
+                let Some(db) = &self.db else { return v };
+                let q = self.query.trim().to_lowercase();
+                if q.chars().count() < 2 {
+                    v.push(Row::new("Type at least two letters.", Act::None));
+                    return v;
+                }
+                const MAX: usize = 200;
+                let mut found = 0;
+                'sets: for set in db.menu_sets() {
+                    for (form, f) in db.sets[set].fs.forms.iter().enumerate() {
+                        for it in &f.items {
+                            if matches!(it.kind, Kind::Subtitle) || db.hidden(set, &it.conds) {
+                                continue;
+                            }
+                            let prompt = db.str(set, it.prompt).trim();
+                            if prompt.is_empty() || !prompt.to_lowercase().contains(&q) {
+                                continue;
+                            }
+                            let mut r = Row::new(prompt, Act::Goto { set, form, label: String::from(prompt) });
+                            if !matches!(it.kind, Kind::Ref { .. }) {
+                                r.value = db.value_text(set, it, true);
+                            }
+                            let page = db.str(set, f.title).trim();
+                            let page = if page.is_empty() { db.str(set, db.sets[set].fs.title).trim() } else { page };
+                            r.help = format!("On {page}");
+                            v.push(r);
+                            found += 1;
+                            if found >= MAX {
+                                break 'sets;
+                            }
+                        }
+                    }
+                }
+                if found == 0 {
+                    v.push(Row::new("Nothing matches.", Act::None));
+                }
+            }
             View::Info => {
                 for (k, val) in &self.info {
                     let mut r = Row::new(k.clone(), Act::Show);
@@ -305,11 +358,32 @@ impl FwSetup {
         l.sel = Self::first_selectable(&rows, 0);
     }
 
+    /// Search is open: printable keys type into it, so the menu keeps
+    /// them from the app's own key actions.
+    pub fn typing(&self) -> bool {
+        matches!(self.stack.last().map(|l| &l.view), Some(View::Search))
+    }
+
     /// One frame of input.
     pub fn update(&mut self, p: &Pad, fw: &mut dyn Firmware, vols: &mut dyn Volumes, now: [i32; 6]) -> Out {
         let mut out = Out::default();
         if self.db.is_none() && self.error.is_none() {
             self.load(fw);
+        }
+        if self.typing() {
+            match p.key {
+                Some(KeyCode::Char('\u{8}')) if !self.query.is_empty() => {
+                    self.query.pop();
+                    self.stack.last_mut().unwrap().sel = 0;
+                    return out;
+                }
+                Some(KeyCode::Char(c)) if c >= ' ' && c != '\u{7f}' && self.query.chars().count() < 30 => {
+                    self.query.push(c);
+                    self.stack.last_mut().unwrap().sel = 0;
+                    return out;
+                }
+                _ => {}
+            }
         }
         let rows = self.rows();
         let n = rows.len();
@@ -378,7 +452,20 @@ impl FwSetup {
             }
             Act::Open(v) => {
                 sound::play(se::DECIDE);
+                if v == View::Search {
+                    self.query.clear();
+                }
                 self.push(v);
+            }
+            Act::Goto { set, form, label } => {
+                sound::play(se::DECIDE);
+                self.push(View::Form { set, form });
+                let rows = self.rows();
+                if let Some(i) = rows.iter().position(|r| r.label == label && r.selectable()) {
+                    let l = self.stack.last_mut().unwrap();
+                    l.sel = i;
+                    l.top = i.saturating_sub(ROWS / 2);
+                }
             }
             Act::Review => {
                 sound::play(se::DECIDE);
