@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="584" font-family="Verdana,DejaVu Sans,sans-serif">
 <rect width="100%" height="100%" fill="#0d1117"/>
 <rect x="0" y="0" width="960" height="44" fill="#161b22"/>
-<rect x="0" y="40" width="907.7" height="4" fill="#2ea043"/>
-<text x="12" y="27" font-size="16" fill="#e6edf3">BS2 PAL 1.0: 97.25% total, 94.55% code, 97.81% data, 2015/2039 functions</text>
+<rect x="0" y="40" width="908.3" height="4" fill="#2ea043"/>
+<text x="12" y="27" font-size="16" fill="#e6edf3">BS2 PAL 1.0: 97.27% total, 94.62% code, 97.81% data, 2016/2039 functions</text>
 <g><title>BS2 menu</title>
 <rect x="0.0" y="44.0" width="297.2" height="540.0" fill="#21262d" stroke="#0d1117"/>
 <text x="4.0" y="56.0" font-size="11" fill="#e6edf3">BS2 menu</text>
@@ -11,7 +11,7 @@
 <rect x="2.0" y="60.0" width="154.8" height="186.4" fill="#2ea043" stroke="#0d1117" stroke-width="1"/>
 <text x="5.0" y="72.0" font-size="10" fill="#0d1117">menu_fx</text>
 </g>
-<g><title>bs2/menu/memcard: 26548 bytes, 85.4% matched, 99.2% fuzzy, 51/55 functions</title>
+<g><title>bs2/menu/memcard: 26548 bytes, 85.4% matched, 99.3% fuzzy, 51/55 functions</title>
 <rect x="156.8" y="60.0" width="138.4" height="186.4" fill="#469f3e" stroke="#0d1117" stroke-width="1"/>
 <text x="159.8" y="72.0" font-size="10" fill="#0d1117">memcard</text>
 </g>
@@ -19,8 +19,8 @@
 <rect x="2.0" y="246.4" width="131.9" height="135.4" fill="#489f3e" stroke="#0d1117" stroke-width="1"/>
 <text x="5.0" y="258.4" font-size="10" fill="#0d1117">menu</text>
 </g>
-<g><title>bs2/menu/memcard_card: 11856 bytes, 78.8% matched, 99.7% fuzzy, 40/42 functions</title>
-<rect x="133.9" y="246.4" width="85.1" height="135.4" fill="#519f3c" stroke="#0d1117" stroke-width="1"/>
+<g><title>bs2/menu/memcard_card: 11856 bytes, 81.9% matched, 99.8% fuzzy, 41/42 functions</title>
+<rect x="133.9" y="246.4" width="85.1" height="135.4" fill="#4c9f3d" stroke="#0d1117" stroke-width="1"/>
 <text x="136.9" y="258.4" font-size="10" fill="#0d1117">memcard_card</text>
 </g>
 <g><title>bs2/menu/memcard_draw: 10612 bytes, 100.0% matched, 100.0% fuzzy, 21/21 functions</title>
