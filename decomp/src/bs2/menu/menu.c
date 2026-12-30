@@ -1467,6 +1467,7 @@ void Menu_DrawGuide(u8 alpha) {
     s16 f;
     s16 k;
     s16 base;
+    u32 j;
     u32 i;
     u32 tag;
     u8 pad[4];
@@ -1510,7 +1511,7 @@ void Menu_DrawGuide(u8 alpha) {
 
     /* stick: every 128 frames cross-fade between the neutral sprite
        (stk0 / stk5) and one of the four tilted ones, cycling directions */
-    for (i = 0; i < 2; i++) {
+    for (j = 0; j < 2; j++) {
         k = (gGuideBlink / 128) % 8;
         if (k % 2 == 0) {
             f = (u8)((gGuideBlink % 128) * 255 / 127);
@@ -1519,10 +1520,10 @@ void Menu_DrawGuide(u8 alpha) {
         }
         fa = (u8)(f * alpha / 255);
         stick.a = 255 - fa;
-        stick.a = (u8)(stick.a * ga[i] / 255);
+        stick.a = (u8)(stick.a * ga[j] / 255);
         Glh_DrawPane(stk + ((k + 1) / 2 + 3) % 4 + 1, gGuideGlh, &stick);
         stick.a = fa;
-        stick.a = (u8)(stick.a * ga[i] / 255);
+        stick.a = (u8)(stick.a * ga[j] / 255);
         Glh_DrawPane(stk, gGuideGlh, &stick);
         stk += 5;
     }
