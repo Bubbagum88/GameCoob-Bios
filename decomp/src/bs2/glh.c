@@ -127,7 +127,7 @@ void Glh_DrawEdge(s16 x, s16 y, s16 w, s16 h, u16 tex, u8 flip, u8 horiz) {
 }
 
 /* 0x81309948: a 9-slice frame around the rectangle x, y, w, h */
-static inline void Glh_DrawSlices(GlhFrame *f, s16 x, s16 y, s16 w, s16 h, s16 right, s16 bottom) {
+static inline void Glh_DrawSlices(GlhFrame *f, s32 x, s32 y, s32 w, s32 h, s32 right, s32 bottom) {
     TexHeader *tex = TXH_TEX(f->tex[0]);
     s16 cw = tex->width * 16;
     s16 ch = tex->height * 16;
@@ -148,12 +148,12 @@ void Glh_DrawPaneRect(u16 pane, void *glh, GXColor *c, s32 x, s32 y, s32 w, s32 
     GlhFrame *frames = GLH_FRAMES(glh);
     u8 pad[8];
     u8 alpha = c->a;
-    u32 c0 = frames[pane].color[0];
     u32 c1 = frames[pane].color[1];
-    u32 c3 = frames[pane].color[3];
-    u32 c2 = frames[pane].color[2];
+    u32 c0 = frames[pane].color[0];
     u32 a0 = alpha * (c0 & 0xFF) / 255;
+    u32 c2 = frames[pane].color[2];
     u32 a1 = alpha * (c1 & 0xFF) / 255;
+    u32 c3 = frames[pane].color[3];
     u32 a2 = alpha * (c2 & 0xFF) / 255;
     u32 a3 = alpha * (c3 & 0xFF) / 255;
 
